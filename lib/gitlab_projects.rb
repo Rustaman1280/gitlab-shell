@@ -49,7 +49,6 @@ class GitlabProjects
 
   def exec
     case @command
-    when 'create-branch'; create_branch
     when 'rm-branch'; rm_branch
     when 'create-tag'; create_tag
     when 'rm-tag'; rm_tag
@@ -69,13 +68,6 @@ class GitlabProjects
   end
 
   protected
-
-  def create_branch
-    branch_name = ARGV.shift
-    ref = ARGV.shift || "HEAD"
-    cmd = %W(git --git-dir=#{full_path} branch -- #{branch_name} #{ref})
-    system(*cmd)
-  end
 
   def rm_branch
     branch_name = ARGV.shift
