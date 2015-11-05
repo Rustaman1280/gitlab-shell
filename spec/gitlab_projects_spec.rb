@@ -102,55 +102,18 @@ describe GitlabProjects do
     end
   end
 
-  describe :create_tag do
-    let(:gl_projects_create) {
-      build_gitlab_projects('import-project', repo_name, 'https://github.com/randx/six.git')
-    }
-    context "lightweight tag" do
-      let(:gl_projects) { build_gitlab_projects('create-tag', repo_name, 'test_tag', 'master') }
-
-      it "should create a tag" do
-        gl_projects_create.exec
-        gl_projects.exec
-        tag_ref = capture_in_tmp_repo(%W(git rev-parse test_tag))
-        master_ref = capture_in_tmp_repo(%W(git rev-parse master))
-        tag_ref.should == master_ref
-      end
-    end
-    context "annotated tag" do
-      msg = 'some message'
-      tag_name = 'test_annotated_tag'
-
-      let(:gl_projects) { build_gitlab_projects('create-tag', repo_name, tag_name, 'master', msg) }
-
-      it "should create an annotated tag" do
-        gl_projects_create.exec
-        system(*%W(git --git-dir=#{tmp_repo_path} config user.name Joe))
-        system(*%W(git --git-dir=#{tmp_repo_path} config user.email joe@smith.com))
-        gl_projects.exec
-
-        tag_ref = capture_in_tmp_repo(%W(git rev-parse #{tag_name}^{}))
-        master_ref = capture_in_tmp_repo(%W(git rev-parse master))
-        tag_msg = capture_in_tmp_repo(%W(git tag -l -n1 #{tag_name}))
-
-        tag_ref.should == master_ref
-        tag_msg.should == tag_name + ' ' + msg
-      end
-    end
-  end
-
   describe :rm_tag do
     let(:gl_projects_create) {
       build_gitlab_projects('import-project', repo_name, 'https://github.com/randx/six.git')
     }
     let(:gl_projects_create_tag) {
-      build_gitlab_projects('create-tag', repo_name, 'test_tag', 'master')
+      capture_in_tmp_repo(%W(git tag -- test_tag master))
     }
     let(:gl_projects) { build_gitlab_projects('rm-tag', repo_name, 'test_tag') }
 
-    it "should remove a branch" do
+    it "should remove a tag" do
       gl_projects_create.exec
-      gl_projects_create_tag.exec
+      gl_projects_create_tag
       branch_ref = capture_in_tmp_repo(%W(git rev-parse test_tag))
       gl_projects.exec
       branch_del = capture_in_tmp_repo(%W(git rev-parse test_tag))

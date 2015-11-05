@@ -51,7 +51,6 @@ class GitlabProjects
     case @command
     when 'create-branch'; create_branch
     when 'rm-branch'; rm_branch
-    when 'create-tag'; create_tag
     when 'rm-tag'; rm_tag
     when 'add-project'; add_project
     when 'list-projects'; puts list_projects
@@ -80,18 +79,6 @@ class GitlabProjects
   def rm_branch
     branch_name = ARGV.shift
     cmd = %W(git --git-dir=#{full_path} branch -D -- #{branch_name})
-    system(*cmd)
-  end
-
-  def create_tag
-    tag_name = ARGV.shift
-    ref = ARGV.shift || "HEAD"
-    cmd = %W(git --git-dir=#{full_path} tag)
-    if ARGV.size > 0
-      msg = ARGV.shift
-      cmd += %W(-a -m #{msg})
-    end
-    cmd += %W(-- #{tag_name} #{ref})
     system(*cmd)
   end
 
