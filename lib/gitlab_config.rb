@@ -1,4 +1,5 @@
 require 'yaml'
+require 'cgi'
 
 class GitlabConfig
   attr_reader :config
@@ -24,7 +25,20 @@ class GitlabConfig
   end
 
   def gitlab_url
-    @config['gitlab_url'] ||= "http://localhost/"
+    gitlab_url = @config['gitlab_url']
+    gitlab_socket = @config['gitlab_socket']
+    if !gitlab_url.empty?  &&  !gitlab_socket.empty?
+      raise "Only one of gitlab_url or gitlab_socket can be non-empty"
+    end
+    url = gitlab_url
+    if !url
+      if !gitlab_socket.empty?
+        url = "http+unix://#{CGI::escape(gitlab_socket)}/"
+      else
+        url = "http://localhost/"
+      end
+    end
+    url
   end
 
   def http_settings

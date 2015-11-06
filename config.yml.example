@@ -13,7 +13,17 @@ user: git
 # only listen on a Unix domain socket. For Unix domain sockets use
 # "http+unix://<urlquoted-path-to-socket>/", e.g.
 # "http+unix://%2Fpath%2Fto%2Fsocket/"
+#
+# see also: gitlab_socket
 gitlab_url: "http://localhost:8080/"
+
+# Path to unix socket for gitlab instance.
+# Can be used instead of http+unix://... if one is not comfortable with
+# URL-encoding socket path in gitlab_url. Only one of gitlab_url or
+# gitlab_socket can be non-empty. Default to ""
+#
+# see also: gitlab_url
+gitlab_socket: ""
 
 # See installation.md#using-https for additional HTTPS configuration details.
 http_settings:
