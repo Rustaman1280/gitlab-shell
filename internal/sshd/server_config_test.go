@@ -160,6 +160,56 @@ func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestNewServerConfig_RejectsUnrecognizedAlgorithms(t *testing.T) {
+	testRoot := testhelper.PrepareTestRootDir(t)
+
+	for _, tc := range []struct {
+		desc   string
+		server config.ServerConfig
+		err    string
+	}{
+		{
+			desc:   "kex_algorithms",
+			server: config.ServerConfig{KexAlgorithms: []string{"curve25519-sha256", "curve25519-sha257"}},
+			err:    `unsupported algorithm in kex_algorithms: "curve25519-sha257"`,
+		},
+		{
+			desc:   "ciphers",
+			server: config.ServerConfig{Ciphers: []string{"aes256-gcm@openssh.com", "aes512-gcm@openssh.com"}},
+			err:    `unsupported algorithm in ciphers: "aes512-gcm@openssh.com"`,
+		},
+		{
+			desc:   "macs",
+			server: config.ServerConfig{MACs: []string{"bogus-mac"}},
+			err:    `unsupported algorithm in macs: "bogus-mac"`,
+		},
+		{
+			desc: "recognized names, including an alias and a legacy algorithm",
+			server: config.ServerConfig{
+				KexAlgorithms: []string{"curve25519-sha256@libssh.org"},
+				Ciphers:       []string{"aes128-ctr"},
+				MACs:          []string{"hmac-sha2-256", "hmac-sha1"},
+			},
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			tc.server.Listen = localhostIP
+			tc.server.ConcurrentSessionsLimit = 1
+			tc.server.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
+
+			_, err := newServerConfig(
+				&config.Config{GitlabURL: localhostURL, User: testUser, Server: tc.server},
+			)
+
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.err)
+			}
+		})
+	}
+}
+
 func TestNewServerConfig_FailsOnBadCAKeyFile(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 

@@ -164,6 +164,10 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 		return nil, err
 	}
 
+	if err = validateAlgorithmLists(cfg.Server); err != nil {
+		return nil, err
+	}
+
 	trustedUserCAKeySet, err := parseTrustedUserCAKeys(cfg.Server.TrustedUserCAKeys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load trusted user CA keys: %w", err)
@@ -539,6 +543,41 @@ func (s *serverConfig) configurePublicKeyAlgorithms(sshCfg *ssh.ServerConfig) {
 	if len(s.cfg.Server.PublicKeyAlgorithms) > 0 {
 		sshCfg.PublicKeyAuthAlgorithms = s.cfg.Server.PublicKeyAlgorithms
 	}
+}
+
+// validateAlgorithmLists rejects unrecognized entries in kex_algorithms, ciphers and
+// macs at startup. x/crypto's SetDefaults silently drops what it does not know, and
+// when nothing is left it restores its full default list, so a mistyped hardening
+// list would otherwise produce a more permissive server than the defaults with no
+// warning. Running SetDefaults on a probe config asks x/crypto itself which names it
+// accepts, aliases included, rather than maintaining a separate list here.
+func validateAlgorithmLists(server config.ServerConfig) error {
+	probe := ssh.Config{
+		KeyExchanges: server.KexAlgorithms,
+		Ciphers:      server.Ciphers,
+		MACs:         server.MACs,
+	}
+	probe.SetDefaults()
+
+	lists := []struct {
+		setting    string
+		configured []string
+		accepted   []string
+	}{
+		{"kex_algorithms", server.KexAlgorithms, probe.KeyExchanges},
+		{"ciphers", server.Ciphers, probe.Ciphers},
+		{"macs", server.MACs, probe.MACs},
+	}
+
+	for _, list := range lists {
+		for _, algo := range list.configured {
+			if !slices.Contains(list.accepted, algo) {
+				return fmt.Errorf("unsupported algorithm in %s: %q", list.setting, algo)
+			}
+		}
+	}
+
+	return nil
 }
 
 func (s *serverConfig) configureCiphers(sshCfg *ssh.ServerConfig) {
