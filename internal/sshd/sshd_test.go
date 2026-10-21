@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -505,20 +506,9 @@ func TestAccessFinishLogsCommandLogData(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
 			t.Cleanup(func() { slog.SetDefault(originalDefault) })
 
-			allowed := testserver.TestRequestHandler{
-				Path: "/api/v4/internal/allowed",
-				Handler: func(w http.ResponseWriter, _ *http.Request) {
-					fmt.Fprintf(w, `{"status": true, "gl_id": "user-1", "gl_username": "alex-doe",
-						"gl_project_id": 1, "gl_root_namespace_id": 2,
-						"gitaly": {"repository": {"storage_name": "default", "relative_path": "repo.git",
-						"gl_repository": "project-1", "gl_project_path": "flightjs/Flight"},
-						"address": %q, "token": "token"}}`, tc.gitalyAddress)
-				},
-			}
-
 			cfg := &config.Config{}
 			cfg.GitalyClient.InitSidechannelRegistry(context.Background())
-			s, testRoot := setupServerWithContext(context.Background(), t, cfg, allowed)
+			s, testRoot := setupServerWithContext(context.Background(), t, cfg, accessCheckHandler(tc.gitalyAddress))
 
 			client, err := ssh.Dial("tcp", s.Addr(), clientConfig(t, testRoot))
 			require.NoError(t, err)
@@ -535,20 +525,131 @@ func TestAccessFinishLogsCommandLogData(t *testing.T) {
 			}
 			require.NoError(t, client.Close())
 
-			require.Eventually(t, func() bool {
-				return accessFinishLog(buf.Bytes(), remoteAddr) != nil
-			}, 5*time.Second, 10*time.Millisecond)
-
-			entry := accessFinishLog(buf.Bytes(), remoteAddr)
-			require.Equal(t, "alex-doe", entry["gl_user_name"])
-			require.Equal(t, map[string]any{
-				"project":           "flightjs/Flight",
-				"root_namespace":    "flightjs",
-				"project_id":        float64(1),
-				"root_namespace_id": float64(2),
-			}, entry["meta"])
+			requireAccessFinishLogData(t, buf, remoteAddr)
 		})
 	}
+}
+
+// TestAccessFinishWithConcurrentSessions runs several Git commands at once
+// over one SSH connection, as a client that multiplexes its sessions does,
+// and checks that the "access: finish" line still carries the user and the
+// project. Every session hands its log data back to the connection when it
+// ends, so under the race detector this also checks that they do so safely.
+func TestAccessFinishWithConcurrentSessions(t *testing.T) {
+	const sessions = 10
+
+	buf := &syncBuffer{}
+	originalDefault := slog.Default()
+	slog.SetDefault(slog.New(accessFinishOnlyHandler{slog.NewJSONHandler(buf, nil)}))
+	t.Cleanup(func() { slog.SetDefault(originalDefault) })
+
+	// Each access check waits until every session has asked for one, so the
+	// sessions run and end together. Gitaly is not reachable, so each command
+	// then fails after its access check, with its log data recorded.
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
+	allowed := accessCheckHandler("unix:/nonexistent/gitaly.socket")
+	answer := allowed.Handler
+	allowed.Handler = func(w http.ResponseWriter, r *http.Request) {
+		if arrived.Add(1) == sessions {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived:
+		case <-time.After(5 * time.Second):
+			// The sessions no longer overlap, so the test could not see a race.
+			t.Errorf("only %d of %d sessions reached the access check", arrived.Load(), sessions)
+		}
+		answer(w, r)
+	}
+
+	cfg := &config.Config{}
+	cfg.Server.ConcurrentSessionsLimit = sessions
+	cfg.GitalyClient.InitSidechannelRegistry(context.Background())
+	s, testRoot := setupServerWithContext(context.Background(), t, cfg, allowed)
+
+	client, err := ssh.Dial("tcp", s.Addr(), clientConfig(t, testRoot))
+	require.NoError(t, err)
+	remoteAddr := client.LocalAddr().String()
+
+	var wg sync.WaitGroup
+	for range sessions {
+		wg.Go(func() {
+			session, sessionErr := client.NewSession()
+			if sessionErr != nil {
+				t.Errorf("opening a session: %v", sessionErr)
+				return
+			}
+			defer session.Close()
+
+			session.Stdin = &bytes.Buffer{}
+			if session.Run("git-receive-pack flightjs/Flight") == nil {
+				t.Error("git-receive-pack succeeded without a Gitaly server")
+			}
+		})
+	}
+	wg.Wait()
+	require.Equal(t, int32(sessions), arrived.Load())
+	require.NoError(t, client.Close())
+
+	requireAccessFinishLogData(t, buf, remoteAddr)
+}
+
+// accessCheckHandler answers /api/v4/internal/allowed for a Git command by
+// alex-doe on flightjs/Flight, whose repository is on the Gitaly server at
+// gitalyAddress.
+func accessCheckHandler(gitalyAddress string) testserver.TestRequestHandler {
+	return testserver.TestRequestHandler{
+		Path: "/api/v4/internal/allowed",
+		Handler: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprintf(w, `{"status": true, "gl_id": "user-1", "gl_username": "alex-doe",
+				"gl_project_id": 1, "gl_root_namespace_id": 2,
+				"gitaly": {"repository": {"storage_name": "default", "relative_path": "repo.git",
+				"gl_repository": "project-1", "gl_project_path": "flightjs/Flight"},
+				"address": %q, "token": "token"}}`, gitalyAddress)
+		},
+	}
+}
+
+// requireAccessFinishLogData waits for the "access: finish" line of the
+// connection from remoteAddr and checks that it carries the user and the
+// project accessCheckHandler answers with.
+func requireAccessFinishLogData(t *testing.T, buf *syncBuffer, remoteAddr string) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		return accessFinishLog(buf.Bytes(), remoteAddr) != nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	entry := accessFinishLog(buf.Bytes(), remoteAddr)
+	require.Equal(t, "alex-doe", entry["gl_user_name"])
+	require.Equal(t, map[string]any{
+		"project":           "flightjs/Flight",
+		"root_namespace":    "flightjs",
+		"project_id":        float64(1),
+		"root_namespace_id": float64(2),
+	}, entry["meta"])
+}
+
+// accessFinishOnlyHandler passes on the "access: finish" lines only. The JSON
+// handler writes one line at a time, so the sessions logging through it would
+// order what each of them did before, and could hide a race between them from
+// the race detector.
+type accessFinishOnlyHandler struct{ slog.Handler }
+
+func (h accessFinishOnlyHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message != "access: finish" {
+		return nil
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h accessFinishOnlyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return accessFinishOnlyHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h accessFinishOnlyHandler) WithGroup(name string) slog.Handler {
+	return accessFinishOnlyHandler{h.Handler.WithGroup(name)}
 }
 
 // accessFinishLog returns the "access: finish" entry logged for the connection
@@ -769,7 +870,9 @@ func setupServerWithContext(ctx context.Context, t *testing.T, cfg *config.Confi
 	cfg.RootDir = "/tmp"
 	cfg.User = user
 	cfg.Server.Listen = "127.0.0.1:0"
-	cfg.Server.ConcurrentSessionsLimit = 1
+	if cfg.Server.ConcurrentSessionsLimit == 0 {
+		cfg.Server.ConcurrentSessionsLimit = 1
+	}
 	cfg.Server.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
 
 	s, err := NewServer(cfg)
