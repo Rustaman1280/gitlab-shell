@@ -1,3 +1,23 @@
+v14.60.0
+
+- Add key and client IP claims to the Cells Shell JWT !1619
+- Fix a data race on the log data of concurrent gitlab-sshd sessions !1623
+- Update dependency golangci-lint to v2.14.0 !1591
+- Read the full info/refs prefix with io.ReadFull !1608
+- Remove redundant flush from upload archive acceptance test !1622
+- Bound info/refs request by configured read timeout !1620
+- Remove CodeClimate-based code_quality CI job !1618
+- Send SSH client IP to /authorized_certs !1578
+- Seed SSHD acceptance tests from a local Gitaly bundle !1613
+- Automate the release process !1577
+- Do not panic on a whitespace-only SSH_CONNECTION !1615
+- Fix panic when request_headers is missing in direct-to-primary routing !1609
+- Log identity when discover fails to get the username !1597
+- Remove stale Ruby references from Go comments !1611
+- Log the user and project on the gitlab-sshd access line !1606
+- Fix readTimeout overflow for very large values !1607
+- docs: update technical writing handbook links to canonical URL !1598
+
 v14.59.0
 
 - Use request preparation for Cells JWT headers !1574
