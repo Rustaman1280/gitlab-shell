@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	proxyproto "github.com/pires/go-proxyproto"
@@ -237,7 +238,10 @@ func (s *Server) handleConn(ctx context.Context, nconn net.Conn) {
 	started := time.Now()
 	conn := newConnection(s.Config, nconn)
 
-	var ctxWithLogData context.Context
+	// The sessions of one connection run in goroutines of their own, several
+	// at a time, so each stores its command.LogData here atomically when it
+	// ends, and the "access: finish" line logs the last one stored.
+	var lastLogData atomic.Value
 
 	conn.handle(ctx, s.serverConfig.get(ctx, &conn.outcome), func(ctx context.Context, sconn *ssh.ServerConn, channel ssh.Channel, requests <-chan *ssh.Request) error {
 		session := &session{
@@ -258,13 +262,13 @@ func (s *Server) handleConn(ctx context.Context, nconn net.Conn) {
 			}
 		}
 
-		var err error
-		ctxWithLogData, err = session.handle(ctx, requests)
+		ctxWithLogData, err := session.handle(ctx, requests)
+		lastLogData.Store(extractLogDataFromContext(ctxWithLogData))
 
 		return err
 	})
 
-	logData := extractLogDataFromContext(ctxWithLogData)
+	logData, _ := lastLogData.Load().(command.LogData)
 	log.FromContext(ctx).InfoContext(ctx, "access: finish",
 		log.DurationS(time.Since(started)),
 		log.GitLabUserName(logData.Username),
