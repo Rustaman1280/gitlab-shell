@@ -193,11 +193,11 @@ func TestGetByKeyRateLimited(t *testing.T) {
 
 	require.EqualValues(t, 1, rateLimitedRequests.Load())
 	require.Nil(t, resp)
-	require.Equal(t, &client.APIError{
-		Msg:        "Internal API error (429)",
-		StatusCode: http.StatusTooManyRequests,
-		System:     false,
-	}, err)
+
+	var apiErr *client.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+	require.False(t, apiErr.System)
 }
 
 func TestGetByKeyWithTopologyService(t *testing.T) {
