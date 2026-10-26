@@ -44,6 +44,7 @@ func TestPackRequestsDoNotFollowRedirects(t *testing.T) {
 
 			var apiErr *client.APIError
 			require.ErrorAs(t, err, &apiErr)
+			require.NotNil(t, apiErr)
 			require.Equal(t, code, apiErr.StatusCode)
 			require.True(t, apiErr.System, "a refused redirect is a system error")
 			require.EqualValues(t, 0, targetHits.Load(), "the redirect target must never be reached")

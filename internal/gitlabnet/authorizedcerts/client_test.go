@@ -196,6 +196,7 @@ func TestGetByKeyRateLimited(t *testing.T) {
 
 	var apiErr *client.APIError
 	require.ErrorAs(t, err, &apiErr)
+	require.NotNil(t, apiErr)
 	require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 	require.False(t, apiErr.System)
 }
@@ -264,6 +265,7 @@ func TestGetByKeyWithTopologyService(t *testing.T) {
 
 		var apiErr *client.APIError
 		require.ErrorAs(t, err, &apiErr)
+		require.NotNil(t, apiErr)
 		require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
 		require.False(t, apiErr.System)
 	})
