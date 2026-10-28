@@ -184,6 +184,18 @@ func TestNewServerConfig_RejectsUnrecognizedAlgorithms(t *testing.T) {
 			err:    `unsupported algorithm in macs: "bogus-mac"`,
 		},
 		{
+			// Every name is dropped, so the field goes nil and the second
+			// SetDefaults, inside NewServerConn, restores the full default list.
+			// This is the case that widens the server instead of narrowing it.
+			desc:   "every configured name unrecognized",
+			server: config.ServerConfig{KexAlgorithms: []string{"bogus1", "bogus2"}},
+			err:    `unsupported algorithm in kex_algorithms: "bogus1"`,
+		},
+		{
+			desc:   "empty list, meaning use the defaults",
+			server: config.ServerConfig{KexAlgorithms: []string{}},
+		},
+		{
 			desc: "recognized names, including an alias and a legacy algorithm",
 			server: config.ServerConfig{
 				KexAlgorithms: []string{"curve25519-sha256@libssh.org"},
