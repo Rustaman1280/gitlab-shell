@@ -32,6 +32,7 @@ const (
 	certPermCAFingerprint = "ca-fingerprint"
 	certPermIdentity      = "certificate-identity"
 	certPermTrustSource   = "certificate-trust-source"
+	tooManyRequestsBanner = "GitLab: Too many SSH certificate authentication attempts. Try again later.\n"
 )
 
 type serverConfig struct {
@@ -345,7 +346,14 @@ func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAd
 func (s *serverConfig) resolveCertificateViaAPI(ctx context.Context, cert *ssh.Certificate, caFingerprint, remoteAddr string) (*ssh.Permissions, error) {
 	res, err := s.authorizedCertsClient.GetByKey(ctx, cert.KeyId, strings.TrimPrefix(caFingerprint, "SHA256:"), remoteAddr)
 	if err != nil {
+		if authorizedcerts.IsRateLimited(err) {
+			log.FromContext(ctx).WarnContext(ctx, "certificate lookup rate limited by internal API", log.ErrorMessage(err.Error()))
+
+			return nil, &ssh.BannerError{Err: err, Message: tooManyRequestsBanner}
+		}
+
 		log.FromContext(ctx).WarnContext(ctx, "user certificate is not signed by a trusted key", log.ErrorMessage(err.Error()))
+
 		return nil, err
 	}
 
