@@ -3,7 +3,9 @@ package authorizedcerts
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"net/url"
 
@@ -56,7 +58,7 @@ func (c *Client) GetByKey(ctx context.Context, userID, fingerprint, remoteAddr s
 	// "SHA256:" prefix), used as the SSHFingerprintClaim to identify which cell
 	// holds certificates signed by this CA.
 	routed := c.resolver.ClientForSSHFingerprint(ctx, c.client, fingerprint)
-	response, err := routed.Client.Get(ctx, path)
+	response, err := routed.Client.Get(client.WithoutRetryOnTooManyRequests(ctx), path)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +72,12 @@ func (c *Client) GetByKey(ctx context.Context, userID, fingerprint, remoteAddr s
 	}
 
 	return parsedResponse, nil
+}
+
+// IsRateLimited reports whether err contains a rate-limit response from the API.
+func IsRateLimited(err error) bool {
+	var apiErr *client.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests
 }
 
 func pathWithKey(userID, fingerprint, remoteAddr string) (string, error) {
