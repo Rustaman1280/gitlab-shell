@@ -1,12 +1,20 @@
 #!/bin/bash
 
+set -o pipefail
+
 # Unfortunately, gitlab-shell fails many lint checks which we currently ignore
 #
 LINT_KNOWN_ACCEPTABLE_FILE="support/lint_last_known_acceptable.txt"
 LINT_KNOWN_ACCEPTABLE="$(cat ${LINT_KNOWN_ACCEPTABLE_FILE})"
 
 LINT_RESULT_FILE=$(mktemp /tmp/lint_result.XXXXXX)
-LINT_RESULT=$(make --no-print-directory golangci | tee "${LINT_RESULT_FILE}")
+
+# `make golangci` exits 0 on lint findings (--issues-exit-code 0), so a non-zero
+# exit means golangci-lint did not run, e.g. a missing version or failed download.
+if ! LINT_RESULT=$(make --no-print-directory golangci | tee "${LINT_RESULT_FILE}"); then
+  echo "ERROR: 'make golangci' failed, see the output above." >&2
+  exit 1
+fi
 
 if [[ "${LINT_RESULT}x" == "${LINT_KNOWN_ACCEPTABLE}x" ]]; then
   exit 0
