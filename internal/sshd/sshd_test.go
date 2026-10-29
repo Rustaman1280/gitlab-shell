@@ -36,7 +36,8 @@ import (
 )
 
 const (
-	user = "git"
+	user              = "git"
+	disallowedProxyIP = "192.168.1.1"
 )
 
 var (
@@ -248,6 +249,21 @@ func TestListenAndServe_proxyProtocolEnabled(t *testing.T) {
 		xForwardedFor = "" // Cleanup for other test cases
 	}()
 
+	proxyHeader, err := (&proxyproto.Header{
+		Version:           2,
+		Command:           proxyproto.PROXY,
+		TransportProtocol: proxyproto.TCPv4,
+		SourceAddr: &net.TCPAddr{
+			IP:   net.ParseIP("10.1.1.1"),
+			Port: 1000,
+		},
+		DestinationAddr: &net.TCPAddr{
+			IP:   net.ParseIP("127.0.0.1"),
+			Port: 22,
+		},
+	}).Format()
+	require.NoError(t, err)
+
 	testCases := []struct {
 		desc         string
 		proxyPolicy  string
@@ -310,7 +326,8 @@ func TestListenAndServe_proxyProtocolEnabled(t *testing.T) {
 			isRejected:   false,
 		},
 		{
-			desc:         "Allow-listed IP without a header",
+			desc:         "Allow-listed IP overrides REQUIRE without a header",
+			proxyPolicy:  proxyPolicyRequire,
 			proxyAllowed: []string{localhostIP},
 			sendHeader:   false,
 			isRejected:   false,
@@ -329,13 +346,13 @@ func TestListenAndServe_proxyProtocolEnabled(t *testing.T) {
 		},
 		{
 			desc:         "Not allow-listed IP with a header",
-			proxyAllowed: []string{"192.168.1.1"},
+			proxyAllowed: []string{disallowedProxyIP},
 			sendHeader:   true,
 			isRejected:   true,
 		},
 		{
 			desc:         "Not allow-listed IP without a header",
-			proxyAllowed: []string{"192.168.1.1"},
+			proxyAllowed: []string{disallowedProxyIP},
 			sendHeader:   false,
 			isRejected:   false,
 		},
@@ -355,52 +372,116 @@ func TestListenAndServe_proxyProtocolEnabled(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			s, testRoot := setupServerWithConfig(t, &config.Config{
-				Server: config.ServerConfig{
-					ProxyProtocol: true,
-					ProxyPolicy:   tc.proxyPolicy,
-					ProxyAllowed:  tc.proxyAllowed,
-				},
-			})
-
-			serverAddr := s.Addr()
-			target, err := net.ResolveTCPAddr("tcp", serverAddr)
-			require.NoError(t, err)
-
-			conn, err := net.DialTCP("tcp", nil, target)
-			require.NoError(t, err)
-			defer conn.Close()
-
+			var header []byte
 			if tc.sendHeader {
-				header := &proxyproto.Header{
-					Version:           2,
-					Command:           proxyproto.PROXY,
-					TransportProtocol: proxyproto.TCPv4,
-					SourceAddr: &net.TCPAddr{
-						IP:   net.ParseIP("10.1.1.1"),
-						Port: 1000,
-					},
-					DestinationAddr: target,
-				}
-				_, writeToErr := header.WriteTo(conn)
-				require.NoError(t, writeToErr)
+				header = proxyHeader
 			}
 
-			sshConn, sshChans, sshRequs, err := ssh.NewClientConn(conn, serverAddr, clientConfig(t, testRoot))
-			if sshConn != nil {
-				defer sshConn.Close()
-			}
+			client, err := dialWithProxyHeader(t, config.ServerConfig{
+				ProxyProtocol: true,
+				ProxyPolicy:   tc.proxyPolicy,
+				ProxyAllowed:  tc.proxyAllowed,
+			}, header)
 
 			if tc.isRejected {
-				require.Error(t, err, "Expected plain SSH request to be failed")
-				require.Regexp(t, "ssh: handshake failed", err.Error())
-			} else {
-				require.NoError(t, err)
-				client := ssh.NewClient(sshConn, sshChans, sshRequs)
-				defer client.Close()
-
-				holdSession(t, client)
+				require.ErrorContains(t, err, "ssh: handshake failed")
+				return
 			}
+
+			require.NoError(t, err)
+			holdSession(t, client)
+		})
+	}
+}
+
+func TestListenAndServe_proxyProtocolV1RawHeader(t *testing.T) {
+	xForwardedFor = localhostIP
+	t.Cleanup(func() { xForwardedFor = "" })
+
+	const ipv4InTCP6Header = "PROXY TCP6 198.51.100.23 203.0.113.5 45678 22\r\n"
+
+	testCases := []struct {
+		desc         string
+		header       string
+		proxyAllowed []string
+		isRejected   bool
+	}{
+		{
+			desc:   "TCP4",
+			header: "PROXY TCP4 10.1.1.1 127.0.0.1 1000 22\r\n",
+		},
+		{
+			desc:   "IPv4 addresses in TCP6",
+			header: ipv4InTCP6Header,
+		},
+		{
+			desc:   "Mixed address families in TCP6",
+			header: "PROXY TCP6 2001:db8::1 203.0.113.5 45678 22\r\n",
+		},
+		{
+			desc:         "Allow-listed peer with IPv4 addresses in TCP6",
+			header:       ipv4InTCP6Header,
+			proxyAllowed: []string{localhostIP},
+		},
+		{
+			desc:         "Unlisted peer with IPv4 addresses in TCP6",
+			header:       ipv4InTCP6Header,
+			proxyAllowed: []string{disallowedProxyIP},
+			isRejected:   true,
+		},
+		{
+			desc:       "Zero-padded port",
+			header:     "PROXY TCP4 10.1.1.1 127.0.0.1 01000 22\r\n",
+			isRejected: true,
+		},
+		{
+			desc:       "Extra token",
+			header:     "PROXY TCP4 10.1.1.1 127.0.0.1 1000 22 extra\r\n",
+			isRejected: true,
+		},
+		{
+			desc:       "Malformed PROXY token",
+			header:     "PROXYjunk TCP4 10.1.1.1 127.0.0.1 1000 22\r\n",
+			isRejected: true,
+		},
+		{
+			desc:       "IPv6 zone ID",
+			header:     "PROXY TCP6 fe80::1%eth0 ::1 1000 22\r\n",
+			isRejected: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			client, err := dialWithProxyHeader(t, config.ServerConfig{
+				ProxyProtocol: true,
+				ProxyAllowed:  tc.proxyAllowed,
+			}, []byte(tc.header))
+			if tc.isRejected {
+				require.ErrorContains(t, err, "ssh: handshake failed")
+				return
+			}
+
+			require.NoError(t, err)
+			holdSession(t, client)
+		})
+	}
+}
+
+func TestProxyPolicyInvalidAllowList(t *testing.T) {
+	for _, tc := range []struct {
+		entry   string
+		wantErr string
+	}{
+		{entry: "not-an-ip", wantErr: "not a valid IP address"},
+		{entry: "10.0.0.0/33", wantErr: "not a valid IP range"},
+	} {
+		t.Run(tc.entry, func(t *testing.T) {
+			s := &Server{Config: &config.Config{Server: config.ServerConfig{ProxyAllowed: []string{tc.entry}}}}
+
+			_, err := s.proxyPolicy()
+
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }
@@ -858,6 +939,29 @@ func TestExtractMetaDataFromNilContext(t *testing.T) {
 	data := extractLogDataFromContext(ctx)
 
 	require.Equal(t, command.LogData{}, data)
+}
+
+func dialWithProxyHeader(t *testing.T, serverCfg config.ServerConfig, header []byte) (*ssh.Client, error) {
+	t.Helper()
+
+	s, testRoot := setupServerWithConfig(t, &config.Config{Server: serverCfg})
+	conn, err := net.Dial("tcp", s.Addr())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+
+	_, err = conn.Write(header)
+	require.NoError(t, err)
+
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, s.Addr(), clientConfig(t, testRoot))
+	if err != nil {
+		return nil, err
+	}
+
+	client := ssh.NewClient(sshConn, chans, reqs)
+	t.Cleanup(func() { client.Close() })
+
+	return client, nil
 }
 
 func setupServer(t *testing.T) (*Server, string) {

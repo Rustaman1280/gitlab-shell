@@ -60,11 +60,22 @@ var (
 const (
 	testRepo              = "test-gitlab-shell/gitlab-test.git"
 	gitalyInfoRefsTimeout = 10 * time.Second
+	allowedAPIPath        = "/api/v4/internal/allowed"
+	lfsAuthenticatePath   = "/api/v4/internal/lfs_authenticate"
 
 	// Bound local seeding so setup fits within the package's 1m test timeout.
 	gitalySeedTimeout   = 15 * time.Second
 	gitalyRemoveTimeout = 2 * time.Second
 )
+
+func lfsAuthenticateSuccessHandler() customHandler {
+	return customHandler{
+		url: lfsAuthenticatePath,
+		caller: func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"username": "test-user", "lfs_token": "testlfstoken", "repo_path": "foo", "expires_in": 7200}`)
+		},
+	}
+}
 
 type gitalyConnectionInfo struct {
 	Address string `json:"address"`
@@ -378,7 +389,7 @@ func successAPI(t *testing.T, handlers ...customHandler) http.Handler {
 		switch url {
 		case "/api/v4/internal/authorized_keys":
 			fmt.Fprintf(w, `{"id":1, "key":"%s"}`, r.FormValue("key"))
-		case "/api/v4/internal/allowed":
+		case allowedAPIPath:
 			response := buildAllowedResponse(t, "responses/allowed_without_console_messages.json")
 
 			_, err := fmt.Fprint(w, response)
@@ -408,7 +419,7 @@ sshd:
     - "` + hostKeyPath + `"`)
 }
 
-func buildClient(t *testing.T, addr string, clientKeyType string, hostKey ed25519.PublicKey) *ssh.Client {
+func buildClient(t *testing.T, addr string, clientKeyType string, hostKey ed25519.PublicKey, header []byte) *ssh.Client {
 	t.Helper()
 
 	pubKey, err := ssh.NewPublicKey(hostKey)
@@ -429,20 +440,8 @@ func buildClient(t *testing.T, addr string, clientKeyType string, hostKey ed2551
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
 
-	// Create a proxyprotocol header or use HeaderProxyFromAddrs() if you
-	// have two conn's
-	header := &proxyproto.Header{
-		Version:           2,
-		Command:           proxyproto.PROXY,
-		TransportProtocol: proxyproto.TCPv4,
-		SourceAddr: &net.TCPAddr{
-			IP:   net.ParseIP("10.1.1.1"),
-			Port: 1000,
-		},
-		DestinationAddr: target,
-	}
 	// After the connection was created write the proxy headers first
-	_, err = header.WriteTo(conn)
+	_, err = conn.Write(header)
 	require.NoError(t, err)
 
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
@@ -520,6 +519,30 @@ func startSSHD(t *testing.T, dir string) string {
 func runSSHD(t *testing.T, clientKeyType string, apiHandler http.Handler) *ssh.Client {
 	t.Helper()
 
+	// Create a proxyprotocol header or use HeaderProxyFromAddrs() if you
+	// have two conn's
+	proxyHeader := &proxyproto.Header{
+		Version:           2,
+		Command:           proxyproto.PROXY,
+		TransportProtocol: proxyproto.TCPv4,
+		SourceAddr: &net.TCPAddr{
+			IP:   net.ParseIP("10.1.1.1"),
+			Port: 1000,
+		},
+		DestinationAddr: &net.TCPAddr{
+			IP:   net.ParseIP("127.0.0.1"),
+			Port: 22,
+		},
+	}
+	header, err := proxyHeader.Format()
+	require.NoError(t, err)
+
+	return runSSHDWithProxyHeader(t, clientKeyType, apiHandler, header)
+}
+
+func runSSHDWithProxyHeader(t *testing.T, clientKeyType string, apiHandler http.Handler, header []byte) *ssh.Client {
+	t.Helper()
+
 	// Set up a stub gitlab server
 	apiServer := httptest.NewServer(apiHandler)
 	t.Logf("gitlab-api-mock: started: url=%q", apiServer.URL)
@@ -531,7 +554,7 @@ func runSSHD(t *testing.T, clientKeyType string, apiHandler http.Handler) *ssh.C
 	dir, hostKey := configureSSHD(t, apiServer.URL)
 	listenAddr := startSSHD(t, dir)
 
-	return buildClient(t, listenAddr, clientKeyType, hostKey)
+	return buildClient(t, listenAddr, clientKeyType, hostKey, header)
 }
 
 func TestDiscoverSuccess(t *testing.T) {
@@ -639,13 +662,7 @@ func TwoFactorAuthVerifySuccess(t *testing.T) {
 
 func TestGitLfsAuthenticateSuccess(t *testing.T) {
 	t.Run("lfs is successfully authed when a correct user is provided", func(t *testing.T) {
-		handler := customHandler{
-			url: "/api/v4/internal/lfs_authenticate",
-			caller: func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, `{"username": "test-user", "lfs_token": "testlfstoken", "repo_path": "foo", "expires_in": 7200}`)
-			},
-		}
-		client := runSSHD(t, "ed25519", successAPI(t, handler))
+		client := runSSHD(t, "ed25519", successAPI(t, lfsAuthenticateSuccessHandler()))
 
 		session, err := client.NewSession()
 		require.NoError(t, err)
@@ -660,7 +677,7 @@ func TestGitLfsAuthenticateSuccess(t *testing.T) {
 
 	t.Run("lfs is not authenticated when a user is not allowed to perform an action", func(t *testing.T) {
 		handler := customHandler{
-			url: "/api/v4/internal/lfs_authenticate",
+			url: lfsAuthenticatePath,
 			caller: func(w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 			},
@@ -677,6 +694,66 @@ func TestGitLfsAuthenticateSuccess(t *testing.T) {
 		// we also ensure that we don't send back any output
 		require.Empty(t, string(output))
 	})
+}
+
+func TestProxyProtocolForwardedIP(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header []byte
+		wantIP string
+	}{
+		{
+			name:   "IPv4 addresses in TCP6",
+			header: []byte("PROXY TCP6 198.51.100.23 203.0.113.5 45678 22\r\n"),
+			wantIP: "198.51.100.23",
+		},
+		{
+			name:   "Mixed address families in TCP6",
+			header: []byte("PROXY TCP6 2001:db8::1 203.0.113.5 45678 22\r\n"),
+			wantIP: "2001:db8::1",
+		},
+		{
+			name:   "No header uses peer IP",
+			wantIP: "127.0.0.1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var checkIP, forwardedFor string
+			allowedResponse := buildAllowedResponse(t, "responses/allowed_without_console_messages.json")
+			allowedHandler := customHandler{
+				url: allowedAPIPath,
+				caller: func(w http.ResponseWriter, r *http.Request) {
+					var request struct {
+						CheckIP string `json:"check_ip"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); !assert.NoError(t, err) {
+						http.Error(w, "invalid request", http.StatusBadRequest)
+						return
+					}
+
+					mu.Lock()
+					checkIP = request.CheckIP
+					forwardedFor = r.Header.Get("X-Forwarded-For")
+					mu.Unlock()
+
+					fmt.Fprint(w, allowedResponse)
+				},
+			}
+			client := runSSHDWithProxyHeader(t, "ed25519", successAPI(t, allowedHandler, lfsAuthenticateSuccessHandler()), tc.header)
+			session, err := client.NewSession()
+			require.NoError(t, err)
+			defer session.Close()
+
+			_, err = session.Output("git-lfs-authenticate test-user/repo.git download")
+			require.NoError(t, err)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tc.wantIP, checkIP)
+			assert.Equal(t, "127.0.0.1", forwardedFor)
+		})
+	}
 }
 
 func TestGitReceivePackSuccess(t *testing.T) {
@@ -711,7 +788,7 @@ func TestGeoGitReceivePackSuccess(t *testing.T) {
 	url := startGitOverHTTPServer(t)
 
 	handler := customHandler{
-		url: "/api/v4/internal/allowed",
+		url: allowedAPIPath,
 		caller: func(w http.ResponseWriter, _ *http.Request) {
 			response := buildAllowedResponse(t, "responses/allowed_with_geo_push_payload.json")
 			response = strings.Replace(response, "PRIMARY_REPO", url, 1)
