@@ -14,7 +14,7 @@ require (
 	github.com/open-feature/go-sdk v1.18.0
 	github.com/openshift/gssapi v0.0.0-20260819120910-d6b72669a11e
 	github.com/otiai10/copy v1.14.1
-	github.com/pires/go-proxyproto v0.14.0
+	github.com/pires/go-proxyproto v0.15.0
 	github.com/prometheus/client_golang v1.24.1
 	github.com/stretchr/testify v1.12.1
 	gitlab.com/gitlab-org/cells/topology-service v0.0.0-20260827174901-e70472732254

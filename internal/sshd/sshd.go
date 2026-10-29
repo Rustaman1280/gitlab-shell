@@ -27,6 +27,17 @@ import (
 	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
+func init() {
+	// nginx OSS stream re-encodes upstream PROXY v2 as v1 with plain IPv4 in TCP6 lines when address families differ,
+	// e.g. GitLab Dedicated behind Cloudflare Spectrum. go-proxyproto v0.15.0 rejects these by default.
+	// This does not widen trust. Plain IPv4 parses to the same IPv4-mapped value as ::ffff: notation;
+	// proxy_allowed / proxy_policy control header trust.
+	// https://github.com/pires/go-proxyproto/pull/167
+	// https://gitlab.com/gitlab-org/gitlab-shell/-/merge_requests/1430
+	// This process-wide switch must be set once at init and never changed at runtime.
+	proxyproto.V1AcceptIPv4InTCP6 = true
+}
+
 type status int
 
 const (
@@ -279,7 +290,7 @@ func (s *Server) handleConn(ctx context.Context, nconn net.Conn) {
 
 func (s *Server) proxyPolicy() (proxyproto.ConnPolicyFunc, error) {
 	if len(s.Config.Server.ProxyAllowed) > 0 {
-		return proxyproto.ConnStrictWhiteListPolicy(s.Config.Server.ProxyAllowed)
+		return proxyproto.PolicyFromRanges(s.Config.Server.ProxyAllowed, proxyproto.USE, proxyproto.REJECT)
 	}
 
 	// Set the Policy value based on config
