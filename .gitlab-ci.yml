@@ -3,8 +3,6 @@ include:
   - template: Security/Dependency-Scanning.gitlab-ci.yml
   - template: Security/Secret-Detection.gitlab-ci.yml
   - component: ${CI_SERVER_FQDN}/gitlab-org/components/danger-review/danger-review@2.1.0
-    inputs:
-      gitlab_dangerfiles_version: "~> 4.9.2"
   - component: ${CI_SERVER_FQDN}/components/code-intelligence/golang-code-intel@v0.1.2
     inputs:
       golang_version: ${GO_VERSION}
@@ -260,6 +258,18 @@ gemnasium-dependency_scanning:
 secret_detection:
   stage: lint
   rules: *workflow_rules
+
+# Danger
+# git 6.0.0 removed Git::Base, which danger 9.6.1 still uses, so the job crashes
+# on load: https://gitlab.com/gitlab-org/ruby/gems/gitlab-dangerfiles/-/work_items/108
+# Once danger supports git 6, drop this override and pass
+# `gitlab_dangerfiles_version: "~> 4.9.2"` to the component instead.
+danger-review:
+  before_script:
+    - bundle init
+    - bundle add git --version "< 6"
+    - bundle add gitlab-dangerfiles --version "~> 4.9.2"
+    - bundle install
 
 build-package-and-qa:
   stage: post-test
