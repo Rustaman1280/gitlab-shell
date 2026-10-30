@@ -42,11 +42,14 @@ func TestUploadPack(t *testing.T) {
 
 func TestUploadPackWithRetryConfig(t *testing.T) {
 	gitalyAddress, testServer := testserver.StartGitalyServer(t, "tcp")
+	// The Gitaly client's built-in policy allows 4 attempts, so failing 4 times
+	// only succeeds if the retry config from the /allowed response is applied.
+	testServer.UploadPackUnavailableFailures.Store(4)
 
 	retryConfig := map[string]interface{}{
-		"maxAttempts":          4,
-		"initialBackoff":       "0.1s",
-		"maxBackoff":           "1s",
+		"maxAttempts":          5,
+		"initialBackoff":       "0.01s",
+		"maxBackoff":           "0.1s",
 		"backoffMultiplier":    2,
 		"retryableStatusCodes": []string{"UNAVAILABLE"},
 	}
@@ -67,6 +70,7 @@ func TestUploadPackWithRetryConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "SSHUploadPackWithSidechannel: "+testRepo, setup.Output.String())
+	require.Equal(t, int32(5), testServer.UploadPackCalls.Load(), "expected the configured 5 attempts")
 	correlationIDs := testServer.ReceivedMD["x-gitlab-correlation-id"]
 	require.Len(t, correlationIDs, 1)
 	require.Equal(t, "retry-test", correlationIDs[0])

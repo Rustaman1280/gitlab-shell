@@ -256,8 +256,7 @@ func TestNewGitalyCommandWithRetryConfig(t *testing.T) {
 		newConfig(),
 		string(commandargs.UploadPack),
 		&accessverifier.Response{
-			Gitaly:      accessverifier.Gitaly{Address: testListenAddr},
-			RetryConfig: retryConfig,
+			Gitaly: accessverifier.Gitaly{Address: testListenAddr, RetryConfig: retryConfig},
 		},
 	)
 

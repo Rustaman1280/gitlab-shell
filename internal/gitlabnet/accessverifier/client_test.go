@@ -111,6 +111,21 @@ func TestSuccessfulResponses(t *testing.T) {
 	}
 }
 
+func TestRetryConfigNestedUnderGitaly(t *testing.T) {
+	testRoot := testhelper.PrepareTestRootDir(t)
+	client := setup(t, nil, map[string]testResponse{
+		"1": {body: responseBody(t, testRoot, "allowed_with_retry_config.json"), status: http.StatusOK},
+	})
+
+	result, err := client.Verify(context.Background(), &commandargs.Shell{GitlabKeyID: "1"}, uploadPackAction, repo)
+	require.NoError(t, err)
+
+	require.JSONEq(t,
+		`{"maxAttempts":4,"initialBackoff":"0.4s","maxBackoff":"16s","backoffMultiplier":2,"retryableStatusCodes":["UNAVAILABLE"]}`,
+		string(result.Gitaly.RetryConfig),
+	)
+}
+
 func TestGeoPushGetCustomAction(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 	client := setup(t, map[string]testResponse{
