@@ -178,8 +178,10 @@ func parseError(resp *http.Response) error {
 	defer func() { _ = resp.Body.Close() }()
 	parsedResponse := &ErrorResponse{}
 
-	if err := json.NewDecoder(resp.Body).Decode(parsedResponse); err != nil {
-		// No structured body to interpret. Classify by status code so this agrees
+	if err := json.NewDecoder(resp.Body).Decode(parsedResponse); err != nil || parsedResponse.Message == "" {
+		// No structured message to interpret: the body is not JSON, or it is JSON
+		// without a "message" (for example {"error":"..."} or null), which would
+		// otherwise surface as an empty error. Classify by status code so this agrees
 		// with the transport-layer logging (IsSystemErrorStatus): only followed
 		// redirects, 400, and 5xx are treated as system failures. A non-system 4xx
 		// with an empty or unparseable body (e.g. a 404 for an unknown SSH key) is

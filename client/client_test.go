@@ -472,6 +472,74 @@ func TestParseErrorClassification(t *testing.T) {
 	}
 }
 
+func TestParseErrorMessage(t *testing.T) {
+	for _, tc := range []struct {
+		desc    string
+		status  int
+		body    string
+		wantMsg string
+	}{
+		{
+			desc:    "a structured message is passed through",
+			status:  http.StatusForbidden,
+			body:    `{"message":"The project you were looking for could not be found"}`,
+			wantMsg: "The project you were looking for could not be found",
+		},
+		{
+			desc:    "a non-JSON body falls back to the status code",
+			status:  http.StatusBadGateway,
+			body:    "<html>bad gateway</html>",
+			wantMsg: "Internal API error (502)",
+		},
+		{
+			desc:    "a JSON array falls back to the status code",
+			status:  http.StatusInternalServerError,
+			body:    `[]`,
+			wantMsg: "Internal API error (500)",
+		},
+		{
+			desc:    "a JSON object without a message falls back to the status code",
+			status:  http.StatusServiceUnavailable,
+			body:    `{"error":"503 Service Unavailable"}`,
+			wantMsg: "Internal API error (503)",
+		},
+		{
+			desc:    "an empty JSON object falls back to the status code",
+			status:  http.StatusNotFound,
+			body:    `{}`,
+			wantMsg: "Internal API error (404)",
+		},
+		{
+			desc:    "an empty message falls back to the status code",
+			status:  http.StatusForbidden,
+			body:    `{"message":""}`,
+			wantMsg: "Internal API error (403)",
+		},
+		{
+			desc:    "a JSON null falls back to the status code",
+			status:  http.StatusGatewayTimeout,
+			body:    `null`,
+			wantMsg: "Internal API error (504)",
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+
+			err := parseError(resp)
+
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, tc.wantMsg, apiErr.Msg)
+			require.Equal(t, tc.status, apiErr.StatusCode)
+			require.Equal(t, IsSystemErrorStatus(tc.status), apiErr.System)
+		})
+	}
+}
+
 func TestCheckResponseTransportErrorClassification(t *testing.T) {
 	for _, tc := range []struct {
 		desc       string
