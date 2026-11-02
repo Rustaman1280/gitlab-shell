@@ -38,10 +38,11 @@ const (
 )
 
 const (
-	claimGlID      = "gl_id"
-	claimGlKeyID   = "gl_key_id"
-	claimGlKeyType = "gl_key_type"
-	claimCheckIP   = "check_ip"
+	claimGlID          = "gl_id"
+	claimGlKeyID       = "gl_key_id"
+	claimGlKeyType     = "gl_key_type"
+	claimCheckIP       = "check_ip"
+	claimNamespacePath = "namespace_path"
 )
 
 func TestCellsCommandsExecute(t *testing.T) {
@@ -455,6 +456,20 @@ func TestBuildCellsGitClientShellJWTClaims(t *testing.T) {
 			},
 		},
 		{
+			desc: "group certificate",
+			args: &commandargs.Shell{
+				Env: sshenv.Env{
+					RemoteAddr:    "198.51.100.10",
+					NamespacePath: "group/subgroup",
+				},
+			},
+			expectedClaims: jwt.MapClaims{
+				claimGlID:          testGlID,
+				claimCheckIP:       "198.51.100.10",
+				claimNamespacePath: "group/subgroup",
+			},
+		},
+		{
 			desc: "omits key claims when response has no key",
 			args: &commandargs.Shell{Env: sshenv.Env{RemoteAddr: "198.51.100.9"}},
 			expectedClaims: jwt.MapClaims{
@@ -519,10 +534,10 @@ func stubShellJWTSigner(t *testing.T, fn func(secret string, actor clientpkg.She
 }
 
 func TestCellsPushSignsShellJWTPerRequest(t *testing.T) {
-	calls := 0
-	stubShellJWTSigner(t, func(_ string, _ clientpkg.ShellActor) (string, error) {
-		calls++
-		return fmt.Sprintf("jwt-%d", calls), nil
+	var actors []clientpkg.ShellActor
+	stubShellJWTSigner(t, func(_ string, actor clientpkg.ShellActor) (string, error) {
+		actors = append(actors, actor)
+		return fmt.Sprintf("jwt-%d", len(actors)), nil
 	})
 	advertisement := pktLine("e56497bb5f03a90a51293fc6d516788730953899 refs/heads/main\x00report-status\n") + string(pktline.PktFlush())
 	reportStatus := pktLine("unpack ok\n") + string(pktline.PktFlush())
@@ -536,15 +551,18 @@ func TestCellsPushSignsShellJWTPerRequest(t *testing.T) {
 	err := NewCellsPushCommand(
 		cellsTestConfig(t),
 		&readwriter.ReadWriter{Out: output, In: input},
-		&commandargs.Shell{},
+		&commandargs.Shell{Env: sshenv.Env{NamespacePath: "group"}},
 		cellsTestResponse(cellServer.URL),
 	).Execute(context.Background())
 
 	require.NoError(t, err)
 	require.Len(t, *captured, 2)
-	assert.Equal(t, 2, calls)
 	assert.Equal(t, "jwt-1", (*captured)[0].headers.Get(clientpkg.ShellAPIRequestHeader))
 	assert.Equal(t, "jwt-2", (*captured)[1].headers.Get(clientpkg.ShellAPIRequestHeader))
+	require.Len(t, actors, 2)
+	for _, actor := range actors {
+		assert.Equal(t, "group", actor.NamespacePath)
+	}
 }
 
 func TestCellsCommandsPassThroughCellErrorMessage(t *testing.T) {

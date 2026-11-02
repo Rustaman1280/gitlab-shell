@@ -653,12 +653,13 @@ func TestSignShellJWT(t *testing.T) {
 		parseShellJWT(t, tokenString, &ShellClaims{})
 	})
 
-	t.Run("includes key and check_ip claims", func(t *testing.T) {
+	t.Run("includes key, check_ip and namespace_path claims", func(t *testing.T) {
 		tokenString, err := SignShellJWT(secret, ShellActor{
-			GlID:      testShellGlID,
-			GlKeyID:   42,
-			GlKeyType: "deploy_key",
-			CheckIP:   "1.2.3.4",
+			GlID:          testShellGlID,
+			GlKeyID:       42,
+			GlKeyType:     "deploy_key",
+			CheckIP:       "1.2.3.4",
+			NamespacePath: "group/subgroup",
 		})
 		require.NoError(t, err)
 
@@ -667,6 +668,7 @@ func TestSignShellJWT(t *testing.T) {
 		require.Equal(t, 42, claims.GlKeyID)
 		require.Equal(t, "deploy_key", claims.GlKeyType)
 		require.Equal(t, "1.2.3.4", claims.CheckIP)
+		require.Equal(t, "group/subgroup", claims.NamespacePath)
 	})
 
 	t.Run("omits empty optional claims", func(t *testing.T) {
@@ -678,6 +680,7 @@ func TestSignShellJWT(t *testing.T) {
 		require.NotContains(t, claims, "gl_key_id")
 		require.NotContains(t, claims, "gl_key_type")
 		require.NotContains(t, claims, "check_ip")
+		require.NotContains(t, claims, "namespace_path")
 	})
 }
 
