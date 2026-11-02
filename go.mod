@@ -1,6 +1,6 @@
 module gitlab.com/gitlab-org/gitlab-shell/v14
 
-go 1.25.10
+go 1.26.0
 
 require (
 	github.com/cenkalti/backoff/v5 v5.0.3
