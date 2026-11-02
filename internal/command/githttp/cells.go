@@ -226,7 +226,7 @@ func buildCellsGitClient(
 		headers[gitProtocolHeader] = args.Env.GitProtocolVersion
 	}
 
-	actor := shellJWTActor(response, args.CheckIP())
+	actor := shellJWTActor(response, args)
 
 	// The Shell JWT lives for one minute, but a push's second request can start
 	// minutes later (e.g. after an LFS pre-push upload), so sign per request.
@@ -245,13 +245,18 @@ func buildCellsGitClient(
 
 // shellJWTActor builds the Shell JWT actor for a Cell request. gl_id stays
 // the user so Cells that don't read key claims keep working; gl_key_id and
-// gl_key_type let the Cell check deploy-key access; checkIP must match the
+// gl_key_type let the Cell check deploy-key access; check_ip must match the
 // IP sent to /allowed, since the Cell otherwise sees the egress IP.
-func shellJWTActor(response *accessverifier.Response, checkIP string) client.ShellActor {
+// namespace_path must equal the namespace_path sent to /allowed, from the SSH
+// certificate match, so the Cell's allowed_access_namespace? check passes for
+// certificate users in groups that enforce SSH certificates. It is omitted for
+// instance-wide certificates and plain keys.
+func shellJWTActor(response *accessverifier.Response, args *commandargs.Shell) client.ShellActor {
 	return client.ShellActor{
-		GlID:      response.UserID,
-		GlKeyID:   response.KeyID,
-		GlKeyType: response.KeyType,
-		CheckIP:   checkIP,
+		GlID:          response.UserID,
+		GlKeyID:       response.KeyID,
+		GlKeyType:     response.KeyType,
+		CheckIP:       args.CheckIP(),
+		NamespacePath: args.Env.NamespacePath,
 	}
 }

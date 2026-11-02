@@ -279,14 +279,15 @@ func (c *GitlabNetClient) DoRequest(ctx context.Context, method, path string, da
 	return checkResponse(response, respErr)
 }
 
-// ShellActor is the identity and client IP sent to the Cell. Field names
-// match /api/v4/internal/allowed so the Cell can rebuild the original actor
-// and client IP.
+// ShellActor is the identity, client IP, and certificate namespace sent to the Cell.
+// Field names match /api/v4/internal/allowed so the Cell can rebuild the
+// original authorization context.
 type ShellActor struct {
-	GlID      string `json:"gl_id,omitempty"`
-	GlKeyID   int    `json:"gl_key_id,omitempty"`
-	GlKeyType string `json:"gl_key_type,omitempty"`
-	CheckIP   string `json:"check_ip,omitempty"`
+	GlID          string `json:"gl_id,omitempty"`
+	GlKeyID       int    `json:"gl_key_id,omitempty"`
+	GlKeyType     string `json:"gl_key_type,omitempty"`
+	CheckIP       string `json:"check_ip,omitempty"`
+	NamespacePath string `json:"namespace_path,omitempty"`
 }
 
 // ShellClaims are the claims of the Shell JWT that gitlab-shell sends with
