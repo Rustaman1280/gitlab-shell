@@ -314,7 +314,13 @@ func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAd
 		return nil, fmt.Errorf("handleUserCertificate: cert has type %d", cert.CertType)
 	}
 
-	certChecker := &ssh.CertChecker{}
+	// source-address is enforced later by crypto/ssh's serverAuthenticate from
+	// the permissions we propagate, so CheckCert must accept it as a supported
+	// critical option. CertChecker.Authenticate adds it implicitly, but we call
+	// CheckCert directly, so we list it ourselves.
+	certChecker := &ssh.CertChecker{
+		SupportedCriticalOptions: []string{"source-address"},
+	}
 	if err := certChecker.CheckCert(user, cert); err != nil {
 		log.FromContext(ctx).WarnContext(ctx, "certificate rejected: validity check failed",
 			log.ErrorMessage(err.Error()))
