@@ -58,10 +58,11 @@ var (
 )
 
 const (
-	testRepo              = "test-gitlab-shell/gitlab-test.git"
-	gitalyInfoRefsTimeout = 10 * time.Second
-	allowedAPIPath        = "/api/v4/internal/allowed"
-	lfsAuthenticatePath   = "/api/v4/internal/lfs_authenticate"
+	testRepo               = "test-gitlab-shell/gitlab-test.git"
+	gitalyInfoRefsTimeout  = 10 * time.Second
+	allowedAPIPath         = "/api/v4/internal/allowed"
+	lfsAuthenticatePath    = "/api/v4/internal/lfs_authenticate"
+	authorizedCertsAPIPath = "/api/v4/internal/authorized_certs"
 
 	// Bound local seeding so setup fits within the package's 1m test timeout.
 	gitalySeedTimeout   = 15 * time.Second
@@ -404,8 +405,8 @@ func successAPI(t *testing.T, handlers ...customHandler) http.Handler {
 	})
 }
 
-func genServerConfig(gitlabURL, hostKeyPath string) []byte {
-	return []byte(`---
+func genServerConfig(gitlabURL, hostKeyPath string, trustedUserCAKeyPaths ...string) []byte {
+	config := `---
 user: "git"
 log_file: ""
 log_format: json
@@ -416,21 +417,40 @@ sshd:
   proxy_protocol: true
   web_listen: ""
   host_key_files:
-    - "` + hostKeyPath + `"`)
+    - "` + hostKeyPath + `"`
+
+	if len(trustedUserCAKeyPaths) > 0 {
+		config += "\n  trusted_user_ca_keys:"
+		for _, path := range trustedUserCAKeyPaths {
+			config += "\n    - \"" + path + "\""
+		}
+	}
+
+	return []byte(config)
 }
 
 func buildClient(t *testing.T, addr string, clientKeyType string, hostKey ed25519.PublicKey, header []byte) *ssh.Client {
 	t.Helper()
 
-	pubKey, err := ssh.NewPublicKey(hostKey)
-	require.NoError(t, err)
-
-	var clientPrivKey interface{}
-
-	clientPrivKey, err = generateKey(clientKeyType)
+	clientPrivKey, err := generateKey(clientKeyType)
 	require.NoError(t, err)
 
 	clientSigner, err := ssh.NewSignerFromKey(clientPrivKey)
+	require.NoError(t, err)
+
+	client, err := dialSSHD(t, addr, clientSigner, hostKey, header)
+	require.NoError(t, err)
+
+	return client
+}
+
+// dialSSHD connects to gitlab-sshd as the git user, authenticating with
+// clientSigner. It returns the handshake error instead of failing the test,
+// so callers can assert on rejected authentication.
+func dialSSHD(t *testing.T, addr string, clientSigner ssh.Signer, hostKey ed25519.PublicKey, header []byte) (*ssh.Client, error) {
+	t.Helper()
+
+	pubKey, err := ssh.NewPublicKey(hostKey)
 	require.NoError(t, err)
 
 	// Use the proxy protocol to spoof our client address
@@ -449,15 +469,17 @@ func buildClient(t *testing.T, addr string, clientKeyType string, hostKey ed2551
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(clientSigner)},
 		HostKeyCallback: ssh.FixedHostKey(pubKey),
 	})
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 
 	client := ssh.NewClient(sshConn, chans, reqs)
 	t.Cleanup(func() { client.Close() })
 
-	return client
+	return client, nil
 }
 
-func configureSSHD(t *testing.T, apiServer string) (string, ed25519.PublicKey) {
+func configureSSHD(t *testing.T, apiServer string, trustedUserCAs ...ssh.PublicKey) (string, ed25519.PublicKey) {
 	t.Helper()
 
 	tempDir := t.TempDir()
@@ -468,7 +490,14 @@ func configureSSHD(t *testing.T, apiServer string) (string, ed25519.PublicKey) {
 	pub, priv, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 
-	configFileData := genServerConfig(apiServer, hostKeyFile)
+	var trustedUserCAKeyPaths []string
+	for i, ca := range trustedUserCAs {
+		path := filepath.Join(tempDir, fmt.Sprintf("user_ca_%d.pub", i))
+		require.NoError(t, os.WriteFile(path, ssh.MarshalAuthorizedKey(ca), 0644))
+		trustedUserCAKeyPaths = append(trustedUserCAKeyPaths, path)
+	}
+
+	configFileData := genServerConfig(apiServer, hostKeyFile, trustedUserCAKeyPaths...)
 	require.NoError(t, os.WriteFile(configFile, configFileData, 0644))
 
 	block := &pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: edkey.MarshalED25519PrivateKey(priv)}
@@ -519,6 +548,14 @@ func startSSHD(t *testing.T, dir string) string {
 func runSSHD(t *testing.T, clientKeyType string, apiHandler http.Handler) *ssh.Client {
 	t.Helper()
 
+	return runSSHDWithProxyHeader(t, clientKeyType, apiHandler, proxyHeaderFrom(t, "10.1.1.1"))
+}
+
+// proxyHeaderFrom builds a PROXY protocol v2 header that makes gitlab-sshd
+// see the connection as coming from sourceIP.
+func proxyHeaderFrom(t *testing.T, sourceIP string) []byte {
+	t.Helper()
+
 	// Create a proxyprotocol header or use HeaderProxyFromAddrs() if you
 	// have two conn's
 	proxyHeader := &proxyproto.Header{
@@ -526,7 +563,7 @@ func runSSHD(t *testing.T, clientKeyType string, apiHandler http.Handler) *ssh.C
 		Command:           proxyproto.PROXY,
 		TransportProtocol: proxyproto.TCPv4,
 		SourceAddr: &net.TCPAddr{
-			IP:   net.ParseIP("10.1.1.1"),
+			IP:   net.ParseIP(sourceIP),
 			Port: 1000,
 		},
 		DestinationAddr: &net.TCPAddr{
@@ -537,7 +574,7 @@ func runSSHD(t *testing.T, clientKeyType string, apiHandler http.Handler) *ssh.C
 	header, err := proxyHeader.Format()
 	require.NoError(t, err)
 
-	return runSSHDWithProxyHeader(t, clientKeyType, apiHandler, header)
+	return header
 }
 
 func runSSHDWithProxyHeader(t *testing.T, clientKeyType string, apiHandler http.Handler, header []byte) *ssh.Client {
@@ -754,6 +791,307 @@ func TestProxyProtocolForwardedIP(t *testing.T) {
 			assert.Equal(t, "127.0.0.1", forwardedFor)
 		})
 	}
+}
+
+func newCASigner(t *testing.T) ssh.Signer {
+	t.Helper()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	signer, err := ssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+
+	return signer
+}
+
+type certParams struct {
+	certType        uint32
+	keyID           string
+	validBefore     time.Time
+	criticalOptions map[string]string
+}
+
+// newCertSigner returns a client signer that authenticates with a fresh key
+// certified by ca.
+func newCertSigner(t *testing.T, ca ssh.Signer, params certParams) ssh.Signer {
+	t.Helper()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	keySigner, err := ssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+
+	cert := &ssh.Certificate{
+		Key:         keySigner.PublicKey(),
+		CertType:    params.certType,
+		KeyId:       params.keyID,
+		ValidAfter:  uint64(time.Now().Add(-time.Hour).Unix()),
+		ValidBefore: uint64(params.validBefore.Unix()),
+		Permissions: ssh.Permissions{CriticalOptions: params.criticalOptions},
+	}
+	require.NoError(t, cert.SignCert(rand.Reader, ca))
+
+	certSigner, err := ssh.NewCertSigner(cert, keySigner)
+	require.NoError(t, err)
+
+	return certSigner
+}
+
+func TestCertificateAuthentication(t *testing.T) {
+	const (
+		clientIP      = "10.1.1.1"
+		sourceAddress = "source-address"
+		fileUser      = "file-user"
+		instanceUser  = "instance-user"
+		groupKeyID    = "group-user@example.com"
+	)
+
+	// fileCA is configured in trusted_user_ca_keys. instanceCA and groupCA are
+	// resolved through the internal API, which rejects every other CA.
+	fileCA := newCASigner(t)
+	instanceCA := newCASigner(t)
+	groupCA := newCASigner(t)
+	untrustedCA := newCASigner(t)
+
+	caFingerprint := func(ca ssh.Signer) string {
+		return strings.TrimPrefix(ssh.FingerprintSHA256(ca.PublicKey()), "SHA256:")
+	}
+
+	var mu sync.Mutex
+	var lastCertsCheckIP string
+	authorizedCertsHandler := customHandler{
+		url: authorizedCertsAPIPath,
+		caller: func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+
+			mu.Lock()
+			lastCertsCheckIP = query.Get("check_ip")
+			mu.Unlock()
+
+			fingerprint, keyID := query.Get("key"), query.Get("user_identifier")
+			switch {
+			case fingerprint == caFingerprint(instanceCA) && keyID == instanceUser:
+				fmt.Fprint(w, `{"username": "instance-user", "instance": true}`)
+			case fingerprint == caFingerprint(groupCA) && keyID == groupKeyID:
+				fmt.Fprint(w, `{"username": "group-user", "namespace": "test-group"}`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message": "404 Not Found"}`)
+			}
+		},
+	}
+	discoverHandler := customHandler{
+		url: "/api/v4/internal/discover",
+		caller: func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"id": 1000, "name": "Test User", "username": %q}`, r.URL.Query().Get("username"))
+		},
+	}
+
+	type allowedRequest struct {
+		Username      string `json:"username"`
+		NamespacePath string `json:"namespace_path"`
+	}
+	var lastAllowedRequest allowedRequest
+	allowedResponse := buildAllowedResponse(t, "responses/allowed_without_console_messages.json")
+	allowedHandler := customHandler{
+		url: allowedAPIPath,
+		caller: func(w http.ResponseWriter, r *http.Request) {
+			var request allowedRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); !assert.NoError(t, err) {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+
+			mu.Lock()
+			lastAllowedRequest = request
+			mu.Unlock()
+
+			fmt.Fprint(w, allowedResponse)
+		},
+	}
+
+	apiServer := httptest.NewServer(successAPI(t, authorizedCertsHandler, discoverHandler, allowedHandler, lfsAuthenticateSuccessHandler()))
+	t.Cleanup(apiServer.Close)
+
+	dir, hostKey := configureSSHD(t, apiServer.URL, fileCA.PublicKey())
+	listenAddr := startSSHD(t, dir)
+
+	validBefore := time.Now().Add(time.Hour)
+	userCert := func(keyID string, criticalOptions map[string]string) certParams {
+		return certParams{certType: ssh.UserCert, keyID: keyID, validBefore: validBefore, criticalOptions: criticalOptions}
+	}
+
+	// connect authenticates with a certificate as if the client were at
+	// sourceIP, or clientIP when sourceIP is empty.
+	connect := func(t *testing.T, ca ssh.Signer, cert certParams, sourceIP string) (*ssh.Client, error) {
+		if sourceIP == "" {
+			sourceIP = clientIP
+		}
+		return dialSSHD(t, listenAddr, newCertSigner(t, ca, cert), hostKey, proxyHeaderFrom(t, sourceIP))
+	}
+
+	t.Run("accepted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			ca            ssh.Signer
+			cert          certParams
+			wantUser      string
+			wantNamespace string
+			// wantCheckIP is the check_ip sent to /authorized_certs, empty when
+			// the CA is trusted locally and the API must not be called.
+			wantCheckIP string
+		}{
+			{
+				name:     "trusted CA file",
+				ca:       fileCA,
+				cert:     userCert(fileUser, nil),
+				wantUser: fileUser,
+			},
+			{
+				name:     "trusted CA file with matching source-address",
+				ca:       fileCA,
+				cert:     userCert(fileUser, map[string]string{sourceAddress: "192.0.2.0/24,10.0.0.0/8"}),
+				wantUser: fileUser,
+			},
+			{
+				name:        "instance-level CA from API",
+				ca:          instanceCA,
+				cert:        userCert(instanceUser, nil),
+				wantUser:    instanceUser,
+				wantCheckIP: clientIP,
+			},
+			{
+				name:        "instance-level CA from API with matching source-address",
+				ca:          instanceCA,
+				cert:        userCert(instanceUser, map[string]string{sourceAddress: "10.1.1.1/32"}),
+				wantUser:    instanceUser,
+				wantCheckIP: clientIP,
+			},
+			{
+				name:          "group-level CA from API",
+				ca:            groupCA,
+				cert:          userCert(groupKeyID, nil),
+				wantUser:      "group-user",
+				wantNamespace: "test-group",
+				wantCheckIP:   clientIP,
+			},
+			{
+				name:          "group-level CA from API with matching source-address",
+				ca:            groupCA,
+				cert:          userCert(groupKeyID, map[string]string{sourceAddress: "10.0.0.0/8"}),
+				wantUser:      "group-user",
+				wantNamespace: "test-group",
+				wantCheckIP:   clientIP,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mu.Lock()
+				lastCertsCheckIP = ""
+				mu.Unlock()
+
+				client, err := connect(t, tc.ca, tc.cert, "")
+				require.NoError(t, err)
+
+				session, err := client.NewSession()
+				require.NoError(t, err)
+				defer session.Close()
+
+				_, err = session.Output("git-lfs-authenticate test-user/repo.git download")
+				require.NoError(t, err)
+
+				mu.Lock()
+				defer mu.Unlock()
+				assert.Equal(t, tc.wantUser, lastAllowedRequest.Username)
+				assert.Equal(t, tc.wantNamespace, lastAllowedRequest.NamespacePath)
+				assert.Equal(t, tc.wantCheckIP, lastCertsCheckIP)
+			})
+		}
+	})
+
+	t.Run("rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			ca       ssh.Signer
+			cert     certParams
+			sourceIP string
+		}{
+			{
+				name: "trusted CA file with non-matching source-address",
+				ca:   fileCA,
+				cert: userCert(fileUser, map[string]string{sourceAddress: "192.0.2.0/24"}),
+			},
+			{
+				name: "trusted CA file with unsupported critical option",
+				ca:   fileCA,
+				cert: userCert(fileUser, map[string]string{"force-command": "/bin/true"}),
+			},
+			{
+				name: "trusted CA file with expired certificate",
+				ca:   fileCA,
+				cert: certParams{certType: ssh.UserCert, keyID: fileUser, validBefore: time.Now().Add(-time.Minute)},
+			},
+			{
+				name: "trusted CA file with host certificate",
+				ca:   fileCA,
+				cert: certParams{certType: ssh.HostCert, keyID: fileUser, validBefore: validBefore},
+			},
+			{
+				name: "trusted CA file with invalid KeyId",
+				ca:   fileCA,
+				cert: userCert("not a username", nil),
+			},
+			{
+				name:     "instance-level CA from API with non-matching source-address",
+				ca:       instanceCA,
+				cert:     userCert(instanceUser, map[string]string{sourceAddress: "10.1.1.1/32"}),
+				sourceIP: "10.2.2.2",
+			},
+			{
+				name: "group-level CA from API with non-matching source-address",
+				ca:   groupCA,
+				cert: userCert(groupKeyID, map[string]string{sourceAddress: "192.0.2.0/24"}),
+			},
+			{
+				name: "untrusted CA",
+				ca:   untrustedCA,
+				cert: userCert(fileUser, nil),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := connect(t, tc.ca, tc.cert, tc.sourceIP)
+				require.ErrorContains(t, err, "unable to authenticate")
+			})
+		}
+	})
+
+	t.Run("instance-wide certificate runs non-Git commands", func(t *testing.T) {
+		client, err := connect(t, fileCA, userCert(fileUser, nil), "")
+		require.NoError(t, err)
+
+		session, err := client.NewSession()
+		require.NoError(t, err)
+		defer session.Close()
+
+		output, err := session.Output("discover")
+		require.NoError(t, err)
+		require.Equal(t, "Welcome to GitLab, @"+fileUser+"!\n", string(output))
+	})
+
+	t.Run("group-scoped certificate cannot run non-Git commands", func(t *testing.T) {
+		client, err := connect(t, groupCA, userCert(groupKeyID, nil), "")
+		require.NoError(t, err)
+
+		session, err := client.NewSession()
+		require.NoError(t, err)
+		defer session.Close()
+
+		output, err := session.CombinedOutput("discover")
+		var exitErr *ssh.ExitError
+		require.ErrorAs(t, err, &exitErr)
+		require.Contains(t, string(output), "ERROR: Unknown command: discover")
+	})
 }
 
 func TestGitReceivePackSuccess(t *testing.T) {
