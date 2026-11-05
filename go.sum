@@ -539,8 +539,8 @@ gitlab.com/gitlab-org/go/reopen v1.0.0 h1:6BujZ0lkkjGIejTUJdNO1w56mN1SI10qcVQyQl
 gitlab.com/gitlab-org/go/reopen v1.0.0/go.mod h1:D6OID8YJDzEVZNYW02R/Pkj0v8gYFSIhXFTArAsBQw8=
 gitlab.com/gitlab-org/labkit v1.64.11 h1:DaFI+CU2IcILZ6tULuCOOHbjEh1R+orOrkdbWCgdiyw=
 gitlab.com/gitlab-org/labkit v1.64.11/go.mod h1:ARZnzZ49zdjPQfoyaW8sEpZz2EDFXN4NKNblste8nhc=
-gitlab.com/gitlab-org/labkit/v2 v2.65.1 h1:KMBhm0deg5JO8sxzzI3gP/KLrdQ90iqjjT51+Qg5su0=
-gitlab.com/gitlab-org/labkit/v2 v2.65.1/go.mod h1:TU14nnhCazCGHgC6nz/mOSU7BwCP1o1sZCzHz2GgQ60=
+gitlab.com/gitlab-org/labkit/v2 v2.67.0 h1:/ghdhHoMjSpz5g74LLbHUrot7iDNb4Ol51x1oQpe384=
+gitlab.com/gitlab-org/labkit/v2 v2.67.0/go.mod h1:2DJA2uhZ5F3rVJLgrhVb5axXLAJTP5uuSMI8mmchpdY=
 go.etcd.io/raft/v3 v3.6.0 h1:5NtvbDVYpnfZWcIHgGRk9DyzkBIXOi8j+DDp1IcnUWQ=
 go.etcd.io/raft/v3 v3.6.0/go.mod h1:nLvLevg6+xrVtHUmVaTcTz603gQPHfh7kUAwV6YpfGo=
 go.flipt.io/flipt/errors v1.45.0 h1:hT7QwjSb+cKscvvdHfqQBbV/GW0tpBz4SHv0oUJbUrA=
