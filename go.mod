@@ -20,7 +20,7 @@ require (
 	gitlab.com/gitlab-org/cells/topology-service v0.0.0-20260827174901-e70472732254
 	gitlab.com/gitlab-org/gitaly/v18 v18.9.0-rc4
 	gitlab.com/gitlab-org/labkit v1.64.11
-	gitlab.com/gitlab-org/labkit/v2 v2.65.1
+	gitlab.com/gitlab-org/labkit/v2 v2.67.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/sync v0.24.0
 	google.golang.org/grpc v1.85.0
