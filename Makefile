@@ -26,7 +26,7 @@ GOTESTSUM_FILE := support/bin/gotestsum-${GOTESTSUM_VERSION}
 GOLANGCI_LINT_VERSION := $(shell awk '$$1 == "golangci-lint" { print $$2 }' .tool-versions 2>/dev/null)
 GOLANGCI_LINT_FILE := support/bin/golangci-lint-${GOLANGCI_LINT_VERSION}
 
-LABKIT_VALIDATE_VERSION := v2.67.0
+LABKIT_VALIDATE_VERSION := v2.68.1
 
 SSH_AUDIT_VERSION := 3.9.0
 SSH_AUDIT_DIR := support/bin/ssh-audit-${SSH_AUDIT_VERSION}
