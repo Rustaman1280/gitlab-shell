@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,9 +49,14 @@ func TestCustomPrometheusMetrics(t *testing.T) {
 	ms, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
 
+	// The default registry also contains metrics registered by dependencies
+	// (for example, Gitaly), so only compare metrics owned by gitlab-shell.
 	var actualNames []string
-	for _, m := range ms[0:12] {
-		actualNames = append(actualNames, m.GetName())
+	for _, m := range ms {
+		name := m.GetName()
+		if strings.HasPrefix(name, "gitlab_shell_") || strings.HasPrefix(name, "gitlab_sli:shell_") {
+			actualNames = append(actualNames, name)
+		}
 	}
 
 	expectedMetricNames := []string{
