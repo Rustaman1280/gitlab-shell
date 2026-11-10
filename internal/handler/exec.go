@@ -14,7 +14,7 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	gitalyclient "gitlab.com/gitlab-org/gitaly/v18/client"
+	gitalyclient "gitlab.com/gitlab-org/gitaly/v19/client"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitaly"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet"
@@ -22,7 +22,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/sshenv"
 	"gitlab.com/gitlab-org/labkit/v2/log"
 
-	pb "gitlab.com/gitlab-org/gitaly/v18/proto/go/gitalypb"
+	pb "gitlab.com/gitlab-org/gitaly/v19/proto/go/gitalypb"
 )
 
 // GitalyHandlerFunc implementations are responsible for making
