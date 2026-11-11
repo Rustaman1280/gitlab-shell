@@ -1,10 +1,42 @@
 package gitlabnet
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// TestParseJSONErrorIncludesRequestContext is the regression test for
+// https://gitlab.com/gitlab-org/gitlab-shell/-/issues/888 : when the
+// internal API returns a non-JSON body, the "parsing failed" error must
+// identify the request that produced it (URL, status, content type) so
+// the failing endpoint can be diagnosed from gitlab-shell logs alone.
+func TestParseJSONErrorIncludesRequestContext(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html><body>not json</body></html>"))
+	}))
+	defer server.Close()
+
+	url := server.URL + "/api/v4/internal/lfs_authenticate"
+
+	resp, err := http.Get(url) //nolint:bodyclose // body is closed below
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	var dst struct {
+		Message string `json:"message"`
+	}
+	err = ParseJSON(resp, &dst)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "parsing failed")
+	require.Contains(t, err.Error(), url)
+	require.Contains(t, err.Error(), "200")
+	require.Contains(t, err.Error(), "text/html")
+}
 
 func TestParseGlID(t *testing.T) {
 	tests := []struct {

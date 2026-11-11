@@ -132,7 +132,7 @@ func TestExecute(t *testing.T) {
 		{
 			desc:           "With bad response",
 			arguments:      &commandargs.Shell{GitlabKeyID: "-1"},
-			expectedOutput: errorHeader + "parsing failed\n",
+			expectedOutput: errorHeader + "parsing failed: ",
 		},
 		{
 			desc:           "With API returns an error",
@@ -169,7 +169,7 @@ func TestExecute(t *testing.T) {
 			_, err := cmd.Execute(context.Background())
 
 			require.NoError(t, err)
-			require.Equal(t, prompt+"\n"+tc.expectedOutput, output.String())
+			require.Contains(t, output.String(), prompt+"\n"+tc.expectedOutput)
 		})
 	}
 }

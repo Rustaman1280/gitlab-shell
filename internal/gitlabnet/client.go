@@ -29,12 +29,29 @@ func GetClient(config *config.Config) (*client.GitlabNetClient, error) {
 }
 
 // ParseJSON decodes JSON from an HTTP response into the provided response interface.
+//
+// When decoding fails, the returned error identifies the request that
+// produced the response (URL, status code and content type) so that a
+// non-JSON response from the internal API can be diagnosed from the
+// gitlab-shell logs alone. See
+// https://gitlab.com/gitlab-org/gitlab-shell/-/issues/888
 func ParseJSON(hr *http.Response, response interface{}) error {
 	if err := json.NewDecoder(hr.Body).Decode(response); err != nil {
-		return fmt.Errorf("parsing failed")
+		return fmt.Errorf("parsing failed: %s returned status %d with content type %q: %w",
+			requestURL(hr), hr.StatusCode, hr.Header.Get("Content-Type"), err)
 	}
 
 	return nil
+}
+
+// requestURL returns the URL of the request that produced hr, or a
+// placeholder for responses that were not created by an HTTP client.
+func requestURL(hr *http.Response) string {
+	if hr.Request != nil && hr.Request.URL != nil {
+		return hr.Request.URL.String()
+	}
+
+	return "unknown URL"
 }
 
 // GlID represents a parsed GitLab gl_id identifier.

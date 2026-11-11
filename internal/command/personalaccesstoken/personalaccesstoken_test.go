@@ -232,7 +232,7 @@ func TestExecute(t *testing.T) {
 			if tc.expectedError == "" {
 				require.NoError(t, err)
 			} else {
-				require.EqualError(t, err, tc.expectedError)
+				require.ErrorContains(t, err, tc.expectedError)
 			}
 
 			if tc.expectedOutput != "" {
