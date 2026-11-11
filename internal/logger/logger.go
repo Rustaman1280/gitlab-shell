@@ -6,18 +6,21 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 
 	v2log "gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 )
 
-// ConfigureLogger - gitlab-sshd's log output can be configured to text as per the documentation:
+// ConfigureLogger uses text output if either log_format or GITLAB_LOG_FORMAT is "text".
+// Labkit reads GITLAB_LOG_FORMAT directly. Passing the config's "json" default
+// would override that environment setting, so only "text" is passed through.
+// See the omnibus logging documentation:
 // https://docs.gitlab.com/omnibus/settings/logs/#json-logging
-// This is currently controlled by the GITLAB_LOG_FORMAT environment variable.
 func ConfigureLogger(cfg *config.Config) io.Closer {
 	logConfig := &v2log.Config{}
-	if gitlabLogFormat := os.Getenv("GITLAB_LOG_FORMAT"); gitlabLogFormat == "text" {
+	if strings.EqualFold(cfg.LogFormat, string(v2log.FormatText)) {
 		logConfig.Format = v2log.FormatText
 	}
 	if cfg.LogLevel != "" {

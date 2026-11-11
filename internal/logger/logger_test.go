@@ -24,21 +24,43 @@ func createTempFile(t *testing.T) string {
 }
 
 func TestConfigureLabkitV2Log(t *testing.T) {
-	t.Run("text format from GITLAB_LOG_FORMAT", func(t *testing.T) {
-		t.Setenv("GITLAB_LOG_FORMAT", "text")
-		tmpFile := createTempFile(t)
-		closer := ConfigureLogger(&config.Config{LogFile: tmpFile})
-		if closer != nil {
-			defer MustClose(t, closer)
-		}
-		slog.Info("text format test")
+	const (
+		jsonFormat   = "json"
+		expectedText = `msg="text format test"`
+		expectedJSON = `"msg":"text format test"`
+	)
 
-		data, err := os.ReadFile(tmpFile)
-		require.NoError(t, err)
-		require.Contains(t, string(data), `msg="text format test"`)
-	})
+	for _, tc := range []struct {
+		name         string
+		logFormat    string
+		envLogFormat string
+		expected     string
+	}{
+		{name: "text format from GITLAB_LOG_FORMAT", envLogFormat: "text", expected: expectedText},
+		{name: "text format from config file", logFormat: "text", expected: expectedText},
+		{name: "case insensitive text format from config file", logFormat: "TeXt", expected: expectedText},
+		{name: "config json does not override environment format", logFormat: jsonFormat, envLogFormat: "TEXT", expected: expectedText},
+		{name: "json format from config file", logFormat: jsonFormat, expected: expectedJSON},
+		{name: "unknown format from config file falls back to json", logFormat: "color", expected: expectedJSON},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITLAB_LOG_FORMAT", tc.envLogFormat)
+			t.Setenv("GITLAB_LOG_LEVEL", "")
+			tmpFile := createTempFile(t)
+			closer := ConfigureLogger(&config.Config{LogFile: tmpFile, LogFormat: tc.logFormat})
+			if closer != nil {
+				defer MustClose(t, closer)
+			}
+			slog.Info("text format test")
+
+			data, err := os.ReadFile(tmpFile)
+			require.NoError(t, err)
+			require.Contains(t, string(data), tc.expected)
+		})
+	}
 
 	t.Run("log level from config file", func(t *testing.T) {
+		t.Setenv("GITLAB_LOG_FORMAT", "")
 		tmpFile := createTempFile(t)
 		cfg := config.Config{
 			LogFile:  tmpFile,
@@ -61,6 +83,7 @@ func TestConfigureLabkitV2Log(t *testing.T) {
 	})
 
 	t.Run("log level from GITLAB_LOG_LEVEL env var", func(t *testing.T) {
+		t.Setenv("GITLAB_LOG_FORMAT", "")
 		tmpFile := createTempFile(t)
 		cfg := config.Config{
 			LogFile: tmpFile,

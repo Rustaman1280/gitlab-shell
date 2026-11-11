@@ -51,7 +51,7 @@ auth_file: "/home/git/.ssh/authorized_keys"
 log_level: INFO
 
 # Log format. 'json' by default, can be changed to 'text' if needed
-log_format: text
+# log_format: json
 
 # Distributed Tracing. GitLab-Shell has distributed tracing instrumentation.
 # For more details, visit https://docs.gitlab.com/ee/development/distributed_tracing.html
