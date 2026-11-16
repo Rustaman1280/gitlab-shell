@@ -105,6 +105,7 @@ func TestSuccessfulResponses(t *testing.T) {
 			require.NoError(t, err)
 
 			response := buildExpectedResponse(tc.who)
+			response.SSHOverHTTPBodyFraming = "v1"
 			require.Equal(t, response, result)
 		})
 	}

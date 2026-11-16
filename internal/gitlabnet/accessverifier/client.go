@@ -87,6 +87,9 @@ type Response struct {
 	// NeedAudit indicates whether git event should be audited to rails.
 	NeedAudit   bool            `json:"need_audit"`
 	RetryConfig json.RawMessage `json:"retry_config,omitempty"`
+	// SSHOverHTTPBodyFraming is the request body framing version the cell's
+	// Workhorse can unwrap on SSH-over-HTTP pack requests. Empty when unsupported.
+	SSHOverHTTPBodyFraming string `json:"ssh_over_http_body_framing"`
 	// CellAddress is the URL of the cell that owns this repository,
 	// resolved by the Topology Service during the /allowed call.
 	// Empty when the Topology Service is not configured or returned

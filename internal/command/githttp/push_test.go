@@ -144,7 +144,7 @@ func TestPushExecuteWithSSHReceivePack(t *testing.T) {
 			output := &bytes.Buffer{}
 			cmd := &PushCommand{
 				ReadWriter: &readwriter.ReadWriter{Out: output, In: strings.NewReader(requestBody)},
-				Response: &accessverifier.Response{Payload: accessverifier.CustomPayload{Data: accessverifier.CustomPayloadData{
+				Response: &accessverifier.Response{SSHOverHTTPBodyFraming: "v1", Payload: accessverifier.CustomPayload{Data: accessverifier.CustomPayloadData{
 					PrimaryRepo:                    server.URL,
 					GeoProxyPushSSHDirectToPrimary: true,
 					RequestHeaders:                 tc.requestHeaders,
@@ -155,6 +155,7 @@ func TestPushExecuteWithSSHReceivePack(t *testing.T) {
 			require.NoError(t, cmd.Execute(context.Background()))
 			assert.Equal(t, "/ssh-receive-pack", captured.path)
 			assert.Equal(t, requestBody, string(captured.body))
+			assert.Empty(t, captured.headers.Values(bodyFramingHeader))
 			assert.Equal(t, testGitProtocolVersion, captured.headers.Get(gitProtocolHeader))
 			assert.Equal(t, tc.expectedAuthorization, captured.headers.Get(testAuthorizationHeader))
 			assert.Equal(t, "receive-pack-response", output.String())
