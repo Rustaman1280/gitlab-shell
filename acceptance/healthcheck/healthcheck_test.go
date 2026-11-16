@@ -110,3 +110,15 @@ func TestHealthcheck(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthcheckInvalidGitlabURL(t *testing.T) {
+	res := acceptancetest.Run(t, acceptancetest.Config{
+		Binary:         "gitlab-shell-check",
+		InternalAPIURL: "ftp://localhost",
+		Secret:         "test-secret",
+	})
+
+	require.Equal(t, 1, res.ExitCode, "stdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+	require.Equal(t, "Failed to initialize dependencies, exiting: error creating http client: unknown GitLab URL prefix\n", res.Stderr)
+	require.Empty(t, res.Stdout)
+}

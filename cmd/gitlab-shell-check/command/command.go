@@ -7,17 +7,18 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/shared/disallowedcommand"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/deps"
 )
 
 // New creates a new command based on the provided configuration and readWriter
-func New(config *config.Config, readWriter *readwriter.ReadWriter) (command.Command, error) {
-	if cmd := build(config, readWriter); cmd != nil {
+func New(config *config.Config, d *deps.Deps, readWriter *readwriter.ReadWriter) (command.Command, error) {
+	if cmd := build(config, d, readWriter); cmd != nil {
 		return cmd, nil
 	}
 
 	return nil, disallowedcommand.Error
 }
 
-func build(config *config.Config, readWriter *readwriter.ReadWriter) command.Command {
-	return &healthcheck.Command{Config: config, ReadWriter: readWriter}
+func build(config *config.Config, d *deps.Deps, readWriter *readwriter.ReadWriter) command.Command {
+	return &healthcheck.Command{Config: config, Deps: d, ReadWriter: readWriter}
 }

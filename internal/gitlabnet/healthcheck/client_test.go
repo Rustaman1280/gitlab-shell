@@ -8,6 +8,7 @@ import (
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/deps/depstest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -41,8 +42,8 @@ func TestCheck(t *testing.T) {
 func setup(t *testing.T) *Client {
 	url := testserver.StartSocketHTTPServer(t, requests)
 
-	client, err := NewClient(&config.Config{GitlabURL: url})
-	require.NoError(t, err)
+	d := depstest.New(t, &config.Config{GitlabURL: url})
+	client := NewClient(d.GitLab)
 
 	return client
 }
