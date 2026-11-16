@@ -40,15 +40,16 @@ type CellsPullCommand struct {
 // Execute runs a Cells SSH-over-HTTP upload-pack request. Upload-pack is
 // client-speaks-first, so pull can use a single request.
 func (c *CellsPullCommand) Execute(ctx context.Context) error {
-	log.FromContext(ctx).InfoContext(ctx, "Cells: using SSH-over-HTTP upload-pack",
-		slog.String("cell_address", c.Response.CellAddress))
-
 	gitClient, err := buildCellsGitClient(c.Config, c.Response, c.Args)
 	if err != nil {
 		return err
 	}
 
-	if err := pipeRequest(ctx, c.ReadWriter, readUploadPackRequest, gitClient.SSHUploadPack); err != nil {
+	log.FromContext(ctx).InfoContext(ctx, "Cells: using SSH-over-HTTP upload-pack",
+		slog.String("cell_address", c.Response.CellAddress),
+		slog.String("body_framing", gitClient.framing.String()))
+
+	if err := pipeRequest(ctx, c.ReadWriter, gitClient.framing.wrap(readUploadPackRequest), gitClient.SSHUploadPack); err != nil {
 		return withCellsContext("upload-pack", err)
 	}
 
@@ -79,13 +80,14 @@ type CellsPushCommand struct {
 // Execute runs a Cells SSH-over-HTTP receive-pack request. Receive-pack is
 // server-speaks-first, so push must advertise before waiting for SSH input.
 func (c *CellsPushCommand) Execute(ctx context.Context) error {
-	log.FromContext(ctx).InfoContext(ctx, "Cells: using SSH-over-HTTP receive-pack",
-		slog.String("cell_address", c.Response.CellAddress))
-
 	gitClient, err := buildCellsGitClient(c.Config, c.Response, c.Args)
 	if err != nil {
 		return err
 	}
+
+	log.FromContext(ctx).InfoContext(ctx, "Cells: using SSH-over-HTTP receive-pack",
+		slog.String("cell_address", c.Response.CellAddress),
+		slog.String("body_framing", gitClient.framing.String()))
 
 	if advertisementErr := c.forwardAdvertisement(ctx, gitClient); advertisementErr != nil {
 		return withCellsContext("receive-pack advertisement", advertisementErr)
@@ -94,7 +96,7 @@ func (c *CellsPushCommand) Execute(ctx context.Context) error {
 	return c.forwardPush(ctx, gitClient)
 }
 
-func (c *CellsPushCommand) forwardPush(ctx context.Context, gitClient *git.Client) error {
+func (c *CellsPushCommand) forwardPush(ctx context.Context, gitClient *cellsGitClient) error {
 	clientInput, err := c.waitForPushInput(ctx)
 	if err != nil {
 		return err
@@ -124,11 +126,11 @@ func (c *CellsPushCommand) waitForPushInput(ctx context.Context) (*bufio.Reader,
 	return nil, fmt.Errorf("cells routing: waiting for receive-pack input: %w", err)
 }
 
-func (c *CellsPushCommand) forwardReceivePack(ctx context.Context, gitClient *git.Client, clientInput io.Reader) error {
+func (c *CellsPushCommand) forwardReceivePack(ctx context.Context, gitClient *cellsGitClient, clientInput io.Reader) error {
 	// Feed the push through a replayable body so a pooled connection lost
 	// before the Cell handled the request is retried instead of failing the
 	// push. Pushes beyond the replay limit stream as before, without retry.
-	body, reader := startReplayBody(clientInput, copyRequestBody)
+	body, reader := startReplayBody(clientInput, gitClient.framing.wrap(copyRequestBody))
 	defer body.Abort()
 
 	response, err := gitClient.SSHReceivePack(ctx, reader)
@@ -148,10 +150,10 @@ func (c *CellsPushCommand) forwardReceivePack(ctx context.Context, gitClient *gi
 	return nil
 }
 
-func (c *CellsPushCommand) forwardAdvertisement(ctx context.Context, gitClient *git.Client) error {
+func (c *CellsPushCommand) forwardAdvertisement(ctx context.Context, gitClient *cellsGitClient) error {
 	// A 0000 body makes command-less receive-pack exit cleanly after advertising;
 	// an empty body appends fatal output and Internal Server Error instead.
-	response, err := gitClient.SSHReceivePack(ctx, bytes.NewReader(pktline.PktFlush()))
+	response, err := gitClient.SSHReceivePack(ctx, bytes.NewReader(gitClient.framing.flush()))
 	if err != nil {
 		return err
 	}
@@ -204,11 +206,19 @@ func withCellsContext(op string, err error) error {
 	return fmt.Errorf("cells routing: %s: %w", op, err)
 }
 
+// cellsGitClient is a Cell's git client with the body framing its
+// Gitlab-Shell-Body-Framing header announces. Request bodies must be
+// encoded with framing so they match that header.
+type cellsGitClient struct {
+	*git.Client
+	framing bodyFraming
+}
+
 func buildCellsGitClient(
 	cfg *config.Config,
 	response *accessverifier.Response,
 	args *commandargs.Shell,
-) (*git.Client, error) {
+) (*cellsGitClient, error) {
 	repoPath := response.Gitaly.Repo.GetGlProjectPath()
 	if repoPath == "" {
 		return nil, fmt.Errorf("cells routing: missing gl_project_path in /allowed response")
@@ -225,6 +235,10 @@ func buildCellsGitClient(
 	if args.Env.GitProtocolVersion != "" {
 		headers[gitProtocolHeader] = args.Env.GitProtocolVersion
 	}
+	framing := negotiateBodyFraming(response.SSHOverHTTPBodyFraming)
+	if framing {
+		headers[bodyFramingHeader] = bodyFramingV1
+	}
 
 	actor := shellJWTActor(response, args)
 
@@ -240,7 +254,10 @@ func buildCellsGitClient(
 		return nil
 	}
 
-	return &git.Client{URL: repoURL, Headers: headers, PrepareRequest: prepareRequest}, nil
+	return &cellsGitClient{
+		Client:  &git.Client{URL: repoURL, Headers: headers, PrepareRequest: prepareRequest},
+		framing: framing,
+	}, nil
 }
 
 // shellJWTActor builds the Shell JWT actor for a Cell request. gl_id stays

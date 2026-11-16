@@ -3,9 +3,11 @@ package githttp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	pb "gitlab.com/gitlab-org/gitaly/v19/proto/go/gitalypb"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 
 	clientpkg "gitlab.com/gitlab-org/gitlab-shell/v14/client"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/commandargs"
@@ -68,59 +71,70 @@ func TestCellsCommandsExecute(t *testing.T) {
 		},
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.desc, func(t *testing.T) {
-			cellServer, captured := startCapturingServer(t, responseBody)
-			cfg := cellsTestConfig(t)
+	forBodyFramingVersions(t, func(t *testing.T, version string) {
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				cellServer, captured := startCapturingServer(t, responseBody)
+				cfg := cellsTestConfig(t)
+				response := cellsTestResponse(cellServer.URL)
+				response.SSHOverHTTPBodyFraming = version
+				var logs bytes.Buffer
+				ctx := log.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&logs, nil)))
 
-			output := &bytes.Buffer{}
-			input := strings.NewReader(tc.input)
+				output := &bytes.Buffer{}
+				input := strings.NewReader(tc.input)
 
-			err := NewCellsPullCommand(
-				cfg,
-				&readwriter.ReadWriter{Out: output, In: input},
-				&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
-				cellsTestResponse(cellServer.URL),
-			).Execute(context.Background())
+				err := NewCellsPullCommand(
+					cfg,
+					&readwriter.ReadWriter{Out: output, In: input},
+					&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
+					response,
+				).Execute(ctx)
 
-			require.NoError(t, err)
-			assert.Equal(t, responseBody, output.String())
-			assert.Equal(t, tc.expectedPath, captured.path)
-			assert.NotEmpty(t, captured.headers.Get(clientpkg.ShellAPIRequestHeader))
-			assert.Equal(t, testGitProtocolVersion, captured.headers.Get(gitProtocolHeader))
-			assert.Equal(t, tc.expectedBody, string(captured.body))
-		})
-	}
+				require.NoError(t, err)
+				assert.Equal(t, responseBody, output.String())
+				assert.Equal(t, tc.expectedPath, captured.path)
+				assert.NotEmpty(t, captured.headers.Get(clientpkg.ShellAPIRequestHeader))
+				assert.Equal(t, testGitProtocolVersion, captured.headers.Get(gitProtocolHeader))
+				assertCellsRequestBody(t, *captured, version, tc.expectedBody)
+				assertBodyFramingLog(t, logs.Bytes(), version, "upload-pack")
+			})
+		}
+	})
 }
 
 func TestCellsPullClosesRequestBodyAfterDone(t *testing.T) {
-	cellServer, captured := startCapturingServer(t, "cell-response")
-	inputReader, inputWriter := io.Pipe()
-	t.Cleanup(func() { inputWriter.Close() })
+	forBodyFramingVersions(t, func(t *testing.T, version string) {
+		cellServer, captured := startCapturingServer(t, "cell-response")
+		inputReader, inputWriter := io.Pipe()
+		t.Cleanup(func() { inputWriter.Close() })
+		response := cellsTestResponse(cellServer.URL)
+		response.SSHOverHTTPBodyFraming = version
 
-	command := NewCellsPullCommand(
-		cellsTestConfig(t),
-		&readwriter.ReadWriter{Out: io.Discard, In: inputReader},
-		&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
-		cellsTestResponse(cellServer.URL),
-	)
-	result := make(chan error, 1)
-	go func() {
-		result <- command.Execute(context.Background())
-	}()
+		command := NewCellsPullCommand(
+			cellsTestConfig(t),
+			&readwriter.ReadWriter{Out: io.Discard, In: inputReader},
+			&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
+			response,
+		)
+		result := make(chan error, 1)
+		go func() {
+			result <- command.Execute(context.Background())
+		}()
 
-	request := pktLine("want e56497bb5f03a90a51293fc6d516788730953899\n") + string(pktline.PktDone())
-	_, err := io.WriteString(inputWriter, request)
-	require.NoError(t, err)
-
-	select {
-	case err := <-result:
+		request := pktLine("want e56497bb5f03a90a51293fc6d516788730953899\n") + string(pktline.PktDone())
+		_, err := io.WriteString(inputWriter, request)
 		require.NoError(t, err)
-	case <-time.After(time.Second):
-		require.Fail(t, "Cells pull waited for SSH EOF after done")
-	}
 
-	assert.Equal(t, request+string(pktline.PktFlush()), string(captured.body))
+		select {
+		case err := <-result:
+			require.NoError(t, err)
+		case <-time.After(time.Second):
+			require.Fail(t, "Cells pull waited for SSH EOF after done")
+		}
+
+		assertCellsRequestBody(t, *captured, version, request+string(pktline.PktFlush()))
+	})
 }
 
 func TestCellsPushGatesStreamingOnClientInput(t *testing.T) {
@@ -157,41 +171,89 @@ func TestCellsPushGatesStreamingOnClientInput(t *testing.T) {
 		},
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.desc, func(t *testing.T) {
-			secondRequestStarted := make(chan struct{})
-			cellServer, captured := startCapturingPushCellServer(t, tc.responseBodies, secondRequestStarted)
-			output := newAdvertisementGatedOutput(advertisement)
-			var input io.Reader = &advertisementGatedReader{Reader: strings.NewReader(tc.input), advertisementWritten: output.advertisementWritten}
-			if tc.gateAfterFirstByteRead {
-				input = &firstByteGatedReader{Reader: input, secondRequestStarted: secondRequestStarted}
-			}
-			command := NewCellsPushCommand(
-				cellsTestConfig(t),
-				&readwriter.ReadWriter{Out: output, In: input},
-				&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
-				cellsTestResponse(cellServer.URL),
-			)
-			result := make(chan error, 1)
-			go func() { result <- command.Execute(context.Background()) }()
+	forBodyFramingVersions(t, func(t *testing.T, version string) {
+		for _, tc := range testCases {
+			t.Run(tc.desc, func(t *testing.T) {
+				secondRequestStarted := make(chan struct{})
+				cellServer, captured := startCapturingPushCellServer(t, tc.responseBodies, secondRequestStarted)
+				response := cellsTestResponse(cellServer.URL)
+				response.SSHOverHTTPBodyFraming = version
+				var logs bytes.Buffer
+				ctx := log.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(&logs, nil)))
+				output := newAdvertisementGatedOutput(advertisement)
+				var input io.Reader = &advertisementGatedReader{Reader: strings.NewReader(tc.input), advertisementWritten: output.advertisementWritten}
+				if tc.gateAfterFirstByteRead {
+					input = &firstByteGatedReader{Reader: input, secondRequestStarted: secondRequestStarted}
+				}
+				command := NewCellsPushCommand(
+					cellsTestConfig(t),
+					&readwriter.ReadWriter{Out: output, In: input},
+					&commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}},
+					response,
+				)
+				result := make(chan error, 1)
+				go func() { result <- command.Execute(ctx) }()
 
-			select {
-			case err := <-result:
-				require.NoError(t, err)
-			case <-time.After(time.Second):
-				require.Fail(t, "Cells push did not complete after the client began sending")
-			}
+				select {
+				case err := <-result:
+					require.NoError(t, err)
+				case <-time.After(time.Second):
+					require.Fail(t, "Cells push did not complete after the client began sending")
+				}
 
-			require.Len(t, *captured, len(tc.wantBodies))
-			for index, request := range *captured {
-				assert.Equal(t, tc.wantBodies[index], string(request.body))
-				assert.Equal(t, "/group/project.git/ssh-receive-pack", request.path)
-				assert.NotEmpty(t, request.headers.Get(clientpkg.ShellAPIRequestHeader))
-				assert.Equal(t, testGitProtocolVersion, request.headers.Get(gitProtocolHeader))
-			}
-			assert.Equal(t, tc.wantOutput, output.String())
-		})
+				require.Len(t, *captured, len(tc.wantBodies))
+				for index, request := range *captured {
+					assertCellsRequestBody(t, request, version, tc.wantBodies[index])
+					assert.Equal(t, "/group/project.git/ssh-receive-pack", request.path)
+					assert.NotEmpty(t, request.headers.Get(clientpkg.ShellAPIRequestHeader))
+					assert.Equal(t, testGitProtocolVersion, request.headers.Get(gitProtocolHeader))
+				}
+				assert.Equal(t, tc.wantOutput, output.String())
+				assertBodyFramingLog(t, logs.Bytes(), version, "receive-pack")
+			})
+		}
+	})
+}
+
+func forBodyFramingVersions(t *testing.T, test func(*testing.T, string)) {
+	t.Helper()
+	for _, version := range []string{"", bodyFramingV1} {
+		name := "body framing=none"
+		if version != "" {
+			name = "body framing=" + version
+		}
+		t.Run(name, func(t *testing.T) { test(t, version) })
 	}
+}
+
+func assertCellsRequestBody(t *testing.T, request capturedRequest, version, want string) {
+	t.Helper()
+	body := request.body
+	if version == bodyFramingV1 {
+		assert.Equal(t, []string{bodyFramingV1}, request.headers.Values(bodyFramingHeader))
+		body, _ = decodeBodyFrames(t, body)
+	} else {
+		assert.Empty(t, request.headers.Values(bodyFramingHeader))
+	}
+	assert.Equal(t, want, string(body))
+}
+
+func assertBodyFramingLog(t *testing.T, logs []byte, version, operation string) {
+	t.Helper()
+	want := "none"
+	if version == bodyFramingV1 {
+		want = bodyFramingV1
+	}
+	var entries []map[string]any
+	for _, line := range bytes.Split(bytes.TrimRight(logs, "\n"), []byte("\n")) {
+		var entry map[string]any
+		require.NoError(t, json.Unmarshal(line, &entry), string(line))
+		if entry["msg"] == "Cells: using SSH-over-HTTP "+operation {
+			entries = append(entries, entry)
+		}
+	}
+	require.Len(t, entries, 1, string(logs))
+	assert.Equal(t, want, entries[0]["body_framing"])
 }
 
 func TestCellsPushReturnsContextErrorWhenCancelled(t *testing.T) {
@@ -420,6 +482,25 @@ func TestBuildCellsGitClient(t *testing.T) {
 		require.NoError(t, err)
 		_, hasGitProtocol := gitClient.Headers[gitProtocolHeader]
 		require.False(t, hasGitProtocol)
+	})
+
+	t.Run("sets body framing header and client framing only for v1", func(t *testing.T) {
+		for _, version := range []string{"", "v1", "v2"} {
+			t.Run("version="+version, func(t *testing.T) {
+				response := cellsTestResponse("http://cell1.example.com")
+				response.SSHOverHTTPBodyFraming = version
+				args := &commandargs.Shell{Env: sshenv.Env{GitProtocolVersion: testGitProtocolVersion}}
+				wantHeaders := map[string]string{gitProtocolHeader: testGitProtocolVersion}
+				if version == bodyFramingV1 {
+					wantHeaders[bodyFramingHeader] = bodyFramingV1
+				}
+
+				gitClient, err := buildCellsGitClient(cfg, response, args)
+				require.NoError(t, err)
+				require.Equal(t, wantHeaders, gitClient.Headers)
+				require.Equal(t, bodyFraming(version == bodyFramingV1), gitClient.framing)
+			})
+		}
 	})
 }
 
