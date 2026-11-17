@@ -33,9 +33,12 @@ if [[ -z "$configmap" ]]; then
   exit 1
 fi
 
-# The host keys secret is one of several in this volume, so check them all.
+# Chart v10.5.6 and earlier keep the host keys in shell-init-secrets, later
+# versions in shell-host-keys. Check both to cover either chart version.
 keys=""
-for secret in $(volume shell-init-secrets 'projected.sources[*].secret.name'); do
+for secret in \
+  $(volume shell-init-secrets 'projected.sources[*].secret.name') \
+  $(volume shell-host-keys secret.secretName); do
   # shellcheck disable=SC2016
   keys+="$(kubectl -n "$namespace" get secret "$secret" \
     -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}' |
@@ -43,7 +46,7 @@ for secret in $(volume shell-init-secrets 'projected.sources[*].secret.name'); d
 done
 if [[ -z "$keys" ]]; then
   echo "error: no SSH host keys (ssh_host_*_key) found for deployment $namespace/$deployment." >&2
-  echo "To see which secrets the shell-init-secrets volume mounts, run:" >&2
+  echo "To see which secrets the shell-init-secrets or shell-host-keys volume mounts, run:" >&2
   echo "  kubectl -n $namespace get deployment $deployment -o jsonpath='{.spec.template.spec.volumes}'" >&2
   exit 1
 fi
