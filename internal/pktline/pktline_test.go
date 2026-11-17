@@ -128,6 +128,25 @@ func TestIsRefRemoval(t *testing.T) {
 	}
 }
 
+func TestIsShallow(t *testing.T) {
+	testCases := []struct {
+		in      string
+		shallow bool
+	}{
+		{in: "0035shallow " + strings.Repeat("a", 40) + "\n", shallow: true},
+		{in: "004dshallow " + strings.Repeat("a", 64) + "\n", shallow: true},
+		{in: "", shallow: false},
+		{in: "000bshallow", shallow: false},
+		{in: "003f7217a7c7e582c46cec22a130adf4b9d7d950fba0 7d1665144a3a975c05f1f43902ddaf084e784dbe refs/heads/debug", shallow: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.in, func(t *testing.T) {
+			require.Equal(t, tc.shallow, IsShallow([]byte(tc.in)))
+		})
+	}
+}
+
 func TestIsFlush(t *testing.T) {
 	testCases := []struct {
 		in    string
