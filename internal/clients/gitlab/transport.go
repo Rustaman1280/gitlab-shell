@@ -33,8 +33,12 @@ const (
 //     not understand this scheme, so the DialContext is overridden to open a
 //     unix socket, and the URL is rewritten to http://unix/… so that the
 //     net/http request machinery produces valid Host headers.
-//   - http:// — plain TCP; no additional transport configuration required.
+//   - http:// — plain TCP, dialed with client.DialContext.
 //   - https:// — TLS with optional custom CA bundle; see buildHTTPSTransport.
+//
+// Every scheme bounds dialing (client.DialTimeout per resolved address or
+// socket connect) and the TLS handshake (client.TLSHandshakeTimeout), leaving
+// more room for retries within short caller deadlines.
 //
 // The returned transport is passed to httpclient.NewWithConfig as
 // Config.Transport, which layers LabKit's OTel tracing and structured logging
@@ -45,7 +49,11 @@ func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
 		t, host := buildSocketTransport(cfg.GitlabURL, cfg.RelativeURLRoot)
 		return t, host, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpProtocol):
-		return &http.Transport{}, cfg.GitlabURL, nil
+		return &http.Transport{
+			DialContext:         client.DialContext,
+			TLSHandshakeTimeout: client.TLSHandshakeTimeout,
+			ForceAttemptHTTP2:   true,
+		}, cfg.GitlabURL, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpsProtocol):
 		t, err := buildHTTPSTransport(cfg)
 		if err != nil {
@@ -68,8 +76,9 @@ func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper,
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+			return (&net.Dialer{Timeout: client.DialTimeout}).DialContext(ctx, "unix", socketPath)
 		},
+		TLSHandshakeTimeout: client.TLSHandshakeTimeout,
 	}
 	host := socketBaseURL
 	if r := strings.Trim(relativeURLRoot, "/"); r != "" {
@@ -102,10 +111,12 @@ func buildHTTPSTransport(cfg *Config) (http.RoundTripper, error) {
 	}
 
 	return &http.Transport{
+		DialContext: client.DialContext,
 		TLSClientConfig: &tls.Config{
 			RootCAs:    certPool,
 			MinVersion: tls.VersionTLS12,
 		},
+		TLSHandshakeTimeout: client.TLSHandshakeTimeout,
 	}, nil
 }
 

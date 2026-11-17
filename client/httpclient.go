@@ -29,6 +29,15 @@ const (
 	defaultRetryWaitMinimum = time.Second
 	defaultRetryWaitMaximum = 15 * time.Second
 	defaultRetryMax         = 2
+
+	// DialTimeout bounds each resolved TCP address's connect and the unix socket
+	// connect, leaving more room for retries within short caller deadlines such
+	// as the 10s SSH key lookup. DNS resolution keeps the resolver's own timeouts
+	// for nameserver failover.
+	DialTimeout = 2 * time.Second
+	// TLSHandshakeTimeout bounds stalled handshakes, including Cells-routed
+	// https:// requests that reuse a transport built for an http:// URL.
+	TLSHandshakeTimeout = 5 * time.Second
 )
 
 // ErrCafileNotFound indicates that the specified CA file was not found
@@ -235,9 +244,9 @@ func buildSocketTransport(gitlabURL, gitlabRelativeURLRoot string) (*http.Transp
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			dialer := net.Dialer{}
-			return dialer.DialContext(ctx, "unix", socketPath)
+			return (&net.Dialer{Timeout: DialTimeout}).DialContext(ctx, "unix", socketPath)
 		},
+		TLSHandshakeTimeout: TLSHandshakeTimeout,
 	}
 
 	host := socketBaseURL
@@ -289,7 +298,9 @@ func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, 
 	}
 
 	transport := &http.Transport{
-		TLSClientConfig: tlsConfig,
+		DialContext:         DialContext,
+		TLSClientConfig:     tlsConfig,
+		TLSHandshakeTimeout: TLSHandshakeTimeout,
 	}
 
 	return transport, gitlabURL, nil
@@ -303,7 +314,11 @@ func addCertToPool(certPool *x509.CertPool, fileName string) {
 }
 
 func buildHTTPTransport(gitlabURL string) (*http.Transport, string) {
-	return &http.Transport{}, gitlabURL
+	return &http.Transport{
+		DialContext:         DialContext,
+		TLSHandshakeTimeout: TLSHandshakeTimeout,
+		ForceAttemptHTTP2:   true,
+	}, gitlabURL
 }
 
 // ReadTimeout returns the HTTP read timeout for the configured seconds.

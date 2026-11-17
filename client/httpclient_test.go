@@ -2,11 +2,14 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,69 @@ import (
 	"github.com/stretchr/testify/require"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
 )
+
+func TestBuildTransportTimeouts(t *testing.T) {
+	cases := []struct {
+		name             string
+		build            func(t *testing.T) *http.Transport
+		wantSharedDialer bool
+	}{
+		{name: "http", wantSharedDialer: true, build: func(*testing.T) *http.Transport {
+			transport, _ := buildHTTPTransport("http://localhost:3000")
+			return transport
+		}},
+		{name: "https", wantSharedDialer: true, build: func(t *testing.T) *http.Transport {
+			transport, _, err := buildHTTPSTransport(httpClientCfg{}, "https://localhost:3000")
+			require.NoError(t, err)
+			require.NotNil(t, transport.TLSClientConfig)
+			assert.Equal(t, uint16(tls.VersionTLS12), transport.TLSClientConfig.MinVersion)
+			return transport
+		}},
+		{name: "unix", build: func(*testing.T) *http.Transport {
+			transport, _ := buildSocketTransport("http+unix:///tmp/x.sock", "")
+			return transport
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := tc.build(t)
+
+			if tc.wantSharedDialer {
+				assert.Equal(t, reflect.ValueOf(DialContext).Pointer(), reflect.ValueOf(transport.DialContext).Pointer())
+			} else {
+				assert.NotNil(t, transport.DialContext)
+			}
+			assert.Equal(t, 5*time.Second, transport.TLSHandshakeTimeout)
+		})
+	}
+}
+
+func TestHTTPClientRoutedHTTPSUsesHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	transport, host := buildHTTPTransport("http://localhost")
+	transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	defer transport.CloseIdleConnections()
+
+	httpClient, err := NewHTTPClientWithOpts(host, "", "", "", 1, nil)
+	require.NoError(t, err)
+	httpClient.RetryableHTTP.HTTPClient.Transport = NewTransport(transport)
+	client, err := NewGitlabNetClient("", "", "test-secret", httpClient)
+	require.NoError(t, err)
+
+	response, err := client.WithHost(server.URL).Get(t.Context(), "/check")
+	require.NoError(t, err)
+	defer response.Body.Close()
+
+	assert.Equal(t, 2, response.ProtoMajor)
+	assert.Equal(t, "h2", response.TLS.NegotiatedProtocol)
+}
 
 func TestReadTimeout(t *testing.T) {
 	expectedSeconds := uint64(300)
