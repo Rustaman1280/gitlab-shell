@@ -25,6 +25,13 @@ volume() {
 keys_dir="$(get_deployment '{.spec.template.spec.containers[?(@.name=="gitlab-shell")].env[?(@.name=="KEYS_DIRECTORY")].value}')"
 keys_dir="${keys_dir:-/etc/ssh}"
 
+ssh_daemon="$(get_deployment '{.spec.template.spec.containers[?(@.name=="gitlab-shell")].env[?(@.name=="SSH_DAEMON")].value}')"
+if [[ "$ssh_daemon" != "gitlab-sshd" ]]; then
+  echo "error: deployment $namespace/$deployment runs sshDaemon=${ssh_daemon:-unset}, but edit mode needs gitlab-sshd." >&2
+  echo "Set gitlab.gitlab-shell.sshDaemon: gitlab-sshd in caproni.local.yaml, then run caproni up." >&2
+  exit 1
+fi
+
 configmap="$(volume shell-config configMap.name)"
 if [[ -z "$configmap" ]]; then
   echo "error: deployment $namespace/$deployment has no shell-config ConfigMap volume." >&2
@@ -33,8 +40,8 @@ if [[ -z "$configmap" ]]; then
   exit 1
 fi
 
-# Chart v10.5.6 and earlier keep the host keys in shell-init-secrets, later
-# versions in shell-host-keys. Check both to cover either chart version.
+# Older charts keep the host keys in shell-init-secrets, newer charts in
+# shell-host-keys. Check both to cover either chart version.
 keys=""
 for secret in \
   $(volume shell-init-secrets 'projected.sources[*].secret.name') \
