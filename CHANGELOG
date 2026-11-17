@@ -1,3 +1,23 @@
+v14.62.0
+
+- Keep Cells SSH pack requests alive with body framing !1663
+- Honor log_format: text from config.yml !1631
+- Update module gitlab.com/gitlab-org/gitaly/v18 to v19 !1661
+- Update module github.com/open-feature/go-sdk to v1.20.0 !1651
+- Update module golang.org/x/sync to v0.25.0 !1660
+- Update module github.com/cenkalti/backoff/v7 to v7.0.3 !1659
+- Update module github.com/cenkalti/backoff/v5 to v7 !1656
+- Update gitaly/v18 to v18.11.14 and fix metrics test !1654
+- go: Update module gitlab.com/gitlab-org/labkit/v2 to v2.68.1 !1657
+- Update module gitlab.com/gitlab-org/labkit to v1.65.4 !1655
+- go: Update module gitlab.com/gitlab-org/labkit/v2 to v2.67.0 !1650
+- Update module github.com/prometheus/client_golang to v1.25.0 !1641
+- Add acceptance test for SSH certificate authentication !1648
+- Update module github.com/pires/go-proxyproto to v0.16.0 !1638
+- Security: Update github.com/prometheus/prometheus from 0.54.0 to 0.315.1 !1634
+- Update module google.golang.org/grpc to v1.85.0 !1646
+- Bump golang.org/x/crypto to v0.57.0 !1647
+
 v14.61.0
 
 - Carry certificate namespaces in Cells Shell JWTs !1643
