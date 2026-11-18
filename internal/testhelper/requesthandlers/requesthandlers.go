@@ -67,8 +67,9 @@ func BuildAllowedWithGitalyHandlersAndRetryConfig(t *testing.T, gitalyAddress st
 		},
 	}
 
+	// Rails nests retry_config inside the gitaly payload.
 	if retryConfig != nil {
-		body["retry_config"] = retryConfig
+		body["gitaly"].(map[string]interface{})["retry_config"] = retryConfig
 	}
 
 	return []testserver.TestRequestHandler{

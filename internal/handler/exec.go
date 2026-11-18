@@ -45,7 +45,7 @@ func NewGitalyCommand(cfg *config.Config, serviceName string, response *accessve
 			Address:     response.Gitaly.Address,
 			Token:       response.Gitaly.Token,
 		},
-		RetryPolicy: parseRetryConfig(response.RetryConfig),
+		RetryPolicy: parseRetryConfig(response.Gitaly.RetryConfig),
 	}
 
 	return &GitalyCommand{Config: cfg, Response: response, Command: gc}

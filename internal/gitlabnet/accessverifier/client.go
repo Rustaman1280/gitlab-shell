@@ -47,6 +47,9 @@ type Gitaly struct {
 	Address  string            `json:"address"`
 	Token    string            `json:"token"`
 	Features map[string]string `json:"features"`
+	// RetryConfig is the gRPC retry policy Rails sends for Gitaly calls,
+	// nested under the "gitaly" key of the /allowed response.
+	RetryConfig json.RawMessage `json:"retry_config,omitempty"`
 }
 
 // CustomPayloadData represents custom payload data

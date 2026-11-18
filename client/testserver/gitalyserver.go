@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,13 +16,20 @@ import (
 	pb "gitlab.com/gitlab-org/gitaly/v19/proto/go/gitalypb"
 	"gitlab.com/gitlab-org/labkit/log"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // TestGitalyServer is a test implementation of the Gitaly SSH service server.
 type TestGitalyServer struct {
 	ReceivedMD metadata.MD
+	// UploadPackUnavailableFailures is the number of SSHUploadPackWithSidechannel
+	// calls that fail with codes.Unavailable before the server starts succeeding.
+	UploadPackUnavailableFailures atomic.Int32
+	// UploadPackCalls counts the SSHUploadPackWithSidechannel calls received.
+	UploadPackCalls atomic.Int32
 	pb.UnimplementedSSHServiceServer
 }
 
@@ -40,6 +48,10 @@ func (s *TestGitalyServer) SSHReceivePack(stream pb.SSHService_SSHReceivePackSer
 
 // SSHUploadPackWithSidechannel handles the SSH upload pack with sidechannel RPC for testing.
 func (s *TestGitalyServer) SSHUploadPackWithSidechannel(ctx context.Context, req *pb.SSHUploadPackWithSidechannelRequest) (*pb.SSHUploadPackWithSidechannelResponse, error) {
+	if s.UploadPackCalls.Add(1) <= s.UploadPackUnavailableFailures.Load() {
+		return nil, status.Error(codes.Unavailable, "gitaly is restarting")
+	}
+
 	conn, err := client.OpenServerSidechannel(ctx)
 	if err != nil {
 		return nil, err
