@@ -188,14 +188,6 @@ func readUploadPackRequest(in io.Reader, w bodyWriter) {
 	}
 }
 
-func isShallowReceivePackPktLine(line []byte) bool {
-	const pktLineHeaderLength = 4
-	const shallowPrefix = "shallow "
-
-	return len(line) >= pktLineHeaderLength+len(shallowPrefix) &&
-		string(line[pktLineHeaderLength:pktLineHeaderLength+len(shallowPrefix)]) == shallowPrefix
-}
-
 func readReceivePackRequest(in io.Reader, w bodyWriter) {
 	var needsPackData bool
 
@@ -211,7 +203,7 @@ func readReceivePackRequest(in io.Reader, w bodyWriter) {
 			break
 		}
 
-		if !needsPackData && !pktline.IsRefRemoval(line) && !isShallowReceivePackPktLine(line) {
+		if !needsPackData && !pktline.IsRefRemoval(line) && !pktline.IsShallow(line) {
 			needsPackData = true
 		}
 	}

@@ -34,6 +34,12 @@ func IsRefRemoval(pkt []byte) bool {
 	return branchRemovalPktRegexp.Match(pkt)
 }
 
+// IsShallow reports whether the packet is a `shallow <oid>` line, which a
+// client pushing from a shallow repository sends before its commands.
+func IsShallow(pkt []byte) bool {
+	return len(pkt) > 4 && bytes.HasPrefix(pkt[4:], []byte("shallow "))
+}
+
 // IsFlush detects the special flush packet '0000'
 func IsFlush(pkt []byte) bool {
 	return bytes.Equal(pkt, PktFlush())
