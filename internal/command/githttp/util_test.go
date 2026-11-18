@@ -420,3 +420,58 @@ func TestExecuteBoundsInfoRefsByReadTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestReadReceivePackRequestDoesNotWaitForPackDataOnDeletion(t *testing.T) {
+	const refName = " refs/heads/debug"
+	const flush = "0000"
+	const packData = "PACK-data"
+	sha1Delete := "0066" + strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + refName
+	sha256Delete := "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("0", 64) + refName
+	sha256Update := "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + refName
+	sha1Shallow := "0035shallow " + strings.Repeat("a", 40) + "\n"
+	sha256Shallow := "004dshallow " + strings.Repeat("a", 64) + "\n"
+
+	for _, tc := range []struct {
+		desc         string
+		request      string
+		wantPackData bool
+	}{
+		{desc: "SHA-1 deletion", request: sha1Delete + flush},
+		{desc: "SHA-256 deletion", request: sha256Delete + flush},
+		{desc: "SHA-1 shallow clone deletion", request: sha1Shallow + sha1Delete + flush},
+		{desc: "SHA-256 shallow clone deletion", request: sha256Shallow + sha256Delete + flush},
+		{desc: "SHA-256 update forwards pack data", request: sha256Update + flush, wantPackData: true},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			release := make(chan struct{})
+			defer close(release)
+
+			var trailer io.Reader = strings.NewReader(packData)
+			if !tc.wantPackData {
+				trailer = readerFunc(func([]byte) (int, error) {
+					<-release
+					return 0, io.EOF
+				})
+			}
+			w := &recordingBodyWriter{t: t}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				readReceivePackRequest(io.MultiReader(strings.NewReader(tc.request), trailer), w)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("readReceivePackRequest blocked waiting for pack data")
+			}
+
+			wantBody := tc.request
+			if tc.wantPackData {
+				wantBody += packData
+			}
+			assert.Equal(t, wantBody, string(w.Bytes()))
+			assert.True(t, w.closed)
+		})
+	}
+}

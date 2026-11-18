@@ -114,6 +114,11 @@ func TestIsRefRemoval(t *testing.T) {
 		{in: "003f7217a7c7e582c46cec22a130adf4b9d7d950fba0 7d1665144a3a975c05f1f43902ddaf084e784dbe refs/heads/debug", isRemoval: false},
 		{in: "003f0000000000000000000000000000000000000000 7d1665144a3a975c05f1f43902ddaf084e784dbe refs/heads/debug", isRemoval: false},
 		{in: "003f7217a7c7e582c46cec22a130adf4b9d7d950fba0 0000000000000000000000000000000000000000 refs/heads/debug", isRemoval: true},
+		{in: "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("0", 64) + " refs/heads/debug", isRemoval: true},
+		{in: "0096" + strings.Repeat("0", 64) + " " + strings.Repeat("b", 64) + " refs/heads/debug", isRemoval: false},
+		{in: "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + " refs/heads/debug", isRemoval: false},
+		{in: "007e" + strings.Repeat("a", 40) + " " + strings.Repeat("0", 64) + " refs/heads/debug", isRemoval: false},
+		{in: "007e" + strings.Repeat("a", 64) + " " + strings.Repeat("0", 40) + " refs/heads/debug", isRemoval: false},
 	}
 
 	for _, tc := range testCases {
