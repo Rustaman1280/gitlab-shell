@@ -18,7 +18,8 @@ const (
 	pktDelim   = "0001"
 )
 
-var branchRemovalPktRegexp = regexp.MustCompile(`\A[a-f0-9]{4}[a-f0-9]{40} 0{40} `)
+// Matches a ref deletion for SHA-1 (40 chars) or SHA-256 (64 chars) object IDs; the old and new IDs must have the same width.
+var branchRemovalPktRegexp = regexp.MustCompile(`\A[a-f0-9]{4}(?:[a-f0-9]{40} 0{40}|[a-f0-9]{64} 0{64}) `)
 
 // NewScanner returns a bufio.Scanner that splits on Git pktline boundaries
 func NewScanner(r io.Reader) *bufio.Scanner {
