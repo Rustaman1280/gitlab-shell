@@ -161,7 +161,7 @@ func TestGetByKeyErrorResponses(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			resp, err := client.GetByKey(context.Background(), "user-id", tc.key, "")
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 			require.Nil(t, resp)
 		})
 	}

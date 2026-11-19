@@ -141,7 +141,7 @@ func TestErrorResponses(t *testing.T) {
 			args := &commandargs.Shell{GitlabKeyID: tc.fakeID}
 			resp, err := client.GetRecoveryCodes(context.Background(), args)
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 			require.Nil(t, resp)
 		})
 	}

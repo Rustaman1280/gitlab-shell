@@ -1,19 +1,59 @@
 package gitlabnet
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
-// TestParseJSONErrorIncludesRequestContext is the regression test for
+type capturedLogRecord struct {
+	Level   slog.Level
+	Message string
+	Values  []string
+}
+
+type capturingLogHandler struct {
+	mu      *sync.Mutex
+	records *[]capturedLogRecord
+}
+
+func newCapturingLogHandler() (*capturingLogHandler, *[]capturedLogRecord) {
+	records := &[]capturedLogRecord{}
+	return &capturingLogHandler{mu: &sync.Mutex{}, records: records}, records
+}
+
+func (h *capturingLogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+
+func (h *capturingLogHandler) Handle(_ context.Context, record slog.Record) error {
+	values := []string{}
+	record.Attrs(func(attr slog.Attr) bool {
+		values = append(values, attr.Value.String())
+		return true
+	})
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	*h.records = append(*h.records, capturedLogRecord{Level: record.Level, Message: record.Message, Values: values})
+	return nil
+}
+
+func (h *capturingLogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+
+func (h *capturingLogHandler) WithGroup(_ string) slog.Handler { return h }
+
+// TestParseJSONErrorStaysGenericAndLogsContext is the regression test for
 // https://gitlab.com/gitlab-org/gitlab-shell/-/issues/888 : when the
-// internal API returns a non-JSON body, the "parsing failed" error must
-// identify the request that produced it (URL, status, content type) so
-// the failing endpoint can be diagnosed from gitlab-shell logs alone.
-func TestParseJSONErrorIncludesRequestContext(t *testing.T) {
+// internal API returns a non-JSON body, the failure must be diagnosable
+// from the gitlab-shell logs (request URL, status and content type are
+// logged), while the error returned to callers — and printed to the SSH
+// client — stays exactly "parsing failed".
+func TestParseJSONErrorStaysGenericAndLogsContext(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusOK)
@@ -27,15 +67,23 @@ func TestParseJSONErrorIncludesRequestContext(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 
+	handler, records := newCapturingLogHandler()
+	ctx := log.WithLogger(context.Background(), slog.New(handler))
+	resp.Request = resp.Request.WithContext(ctx)
+
 	var dst struct {
 		Message string `json:"message"`
 	}
 	err = ParseJSON(resp, &dst)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "parsing failed")
-	require.Contains(t, err.Error(), url)
-	require.Contains(t, err.Error(), "200")
-	require.Contains(t, err.Error(), "text/html")
+	require.EqualError(t, err, "parsing failed")
+
+	require.Len(t, *records, 1)
+	record := (*records)[0]
+	require.Equal(t, slog.LevelError, record.Level)
+	require.Equal(t, "Failed to parse internal API response", record.Message)
+	require.Contains(t, record.Values, url)
+	require.Contains(t, record.Values, "200")
+	require.Contains(t, record.Values, "text/html")
 }
 
 func TestParseGlID(t *testing.T) {

@@ -140,7 +140,7 @@ func TestErrorResponses(t *testing.T) {
 			params.Add("username", tc.fakeUsername)
 			resp, err := client.getResponse(context.Background(), params, topology.UserArgs{Username: tc.fakeUsername})
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 			require.Nil(t, resp)
 		})
 	}

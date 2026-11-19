@@ -164,7 +164,7 @@ func TestErrorResponses(t *testing.T) {
 				context.Background(), args, "newtoken", &[]string{apiScope}, "",
 			)
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 			require.Nil(t, resp)
 		})
 	}

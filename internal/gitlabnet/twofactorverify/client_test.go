@@ -144,7 +144,7 @@ func TestErrorResponses(t *testing.T) {
 			args := &commandargs.Shell{GitlabKeyID: tc.fakeID}
 			err := client.VerifyOTP(context.Background(), args, otpAttempt)
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 		})
 	}
 }
@@ -195,7 +195,7 @@ func TestErrorResponsesPush(t *testing.T) {
 			args := &commandargs.Shell{GitlabKeyID: tc.fakeID}
 			err := client.PushAuth(context.Background(), args)
 
-			require.ErrorContains(t, err, tc.expectedError)
+			require.EqualError(t, err, tc.expectedError)
 		})
 	}
 }

@@ -2,14 +2,17 @@
 package gitlabnet
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 )
@@ -30,18 +33,37 @@ func GetClient(config *config.Config) (*client.GitlabNetClient, error) {
 
 // ParseJSON decodes JSON from an HTTP response into the provided response interface.
 //
-// When decoding fails, the returned error identifies the request that
-// produced the response (URL, status code and content type) so that a
-// non-JSON response from the internal API can be diagnosed from the
-// gitlab-shell logs alone. See
+// When decoding fails, the details needed to diagnose the failure — the
+// request URL, the status code, the content type and the decoding error —
+// are written to the log, so that a non-JSON response from the internal
+// API can be diagnosed from the gitlab-shell logs alone. The returned
+// error stays generic on purpose: several commands print it to the SSH
+// client's stderr, so it must not carry internal API details. See
 // https://gitlab.com/gitlab-org/gitlab-shell/-/issues/888
 func ParseJSON(hr *http.Response, response interface{}) error {
 	if err := json.NewDecoder(hr.Body).Decode(response); err != nil {
-		return fmt.Errorf("parsing failed: %s returned status %d with content type %q: %w",
-			requestURL(hr), hr.StatusCode, hr.Header.Get("Content-Type"), err)
+		logFailedParse(hr, err)
+
+		return fmt.Errorf("parsing failed")
 	}
 
 	return nil
+}
+
+// logFailedParse records a JSON decoding failure, together with the
+// request that produced the response, in the server-side log.
+func logFailedParse(hr *http.Response, err error) {
+	ctx := context.Background()
+	if hr.Request != nil {
+		ctx = hr.Request.Context()
+	}
+
+	log.FromContext(ctx).ErrorContext(ctx, "Failed to parse internal API response",
+		log.HTTPURL(requestURL(hr)),
+		log.HTTPStatusCode(hr.StatusCode),
+		slog.String("content_type", hr.Header.Get("Content-Type")),
+		log.ErrorMessage(err.Error()),
+	)
 }
 
 // requestURL returns the URL of the request that produced hr, or a

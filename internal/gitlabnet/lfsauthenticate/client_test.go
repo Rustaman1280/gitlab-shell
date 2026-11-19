@@ -101,7 +101,7 @@ func TestFailedRequests(t *testing.T) {
 			_, err = client.Authenticate(context.Background(), operation, repo, "", "")
 			require.Error(t, err)
 
-			assert.Contains(t, err.Error(), tc.expectedOutput)
+			assert.Equal(t, tc.expectedOutput, err.Error())
 		})
 	}
 }
