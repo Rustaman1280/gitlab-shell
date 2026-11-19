@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -86,9 +87,13 @@ func TestParseJSONErrorStaysGenericAndLogsContext(t *testing.T) {
 	require.Equal(t, "Failed to parse internal API response", record.Message)
 	loggedURL := server.URL + "/api/v4/internal/lfs_authenticate"
 	require.Contains(t, record.Values, loggedURL)
-	require.NotContains(t, record.Values, "secret-key")
-	require.NotContains(t, record.Values, "user_identifier")
-	require.NotContains(t, record.Values, "section")
+	// NotContains on the []string compares whole elements, so a leaked
+	// query value would never equal "secret-key" exactly — join the
+	// values first so the checks below are real substring checks.
+	loggedValues := strings.Join(record.Values, " ")
+	require.NotContains(t, loggedValues, "secret-key")
+	require.NotContains(t, loggedValues, "user_identifier")
+	require.NotContains(t, loggedValues, "section")
 	require.Contains(t, record.Values, "200")
 	require.Contains(t, record.Values, "text/html")
 }
