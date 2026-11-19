@@ -61,7 +61,10 @@ func TestParseJSONErrorStaysGenericAndLogsContext(t *testing.T) {
 	}))
 	defer server.Close()
 
-	url := server.URL + "/api/v4/internal/lfs_authenticate"
+		// The query string and fragment carry data that must not reach the
+	// log (keys, user identifiers, usernames), so the logged URL must
+	// contain only scheme, host and path.
+	url := server.URL + "/api/v4/internal/lfs_authenticate?key=secret-key&user_identifier=42#section"
 
 	resp, err := http.Get(url) //nolint:bodyclose // body is closed below
 	require.NoError(t, err)
@@ -81,7 +84,11 @@ func TestParseJSONErrorStaysGenericAndLogsContext(t *testing.T) {
 	record := (*records)[0]
 	require.Equal(t, slog.LevelError, record.Level)
 	require.Equal(t, "Failed to parse internal API response", record.Message)
-	require.Contains(t, record.Values, url)
+	loggedURL := server.URL + "/api/v4/internal/lfs_authenticate"
+	require.Contains(t, record.Values, loggedURL)
+	require.NotContains(t, record.Values, "secret-key")
+	require.NotContains(t, record.Values, "user_identifier")
+	require.NotContains(t, record.Values, "section")
 	require.Contains(t, record.Values, "200")
 	require.Contains(t, record.Values, "text/html")
 }

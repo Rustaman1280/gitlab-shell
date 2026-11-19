@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -61,16 +60,25 @@ func logFailedParse(hr *http.Response, err error) {
 	log.FromContext(ctx).ErrorContext(ctx, "Failed to parse internal API response",
 		log.HTTPURL(requestURL(hr)),
 		log.HTTPStatusCode(hr.StatusCode),
-		slog.String("content_type", hr.Header.Get("Content-Type")),
+		log.ContentType(hr.Header.Get("Content-Type")),
 		log.ErrorMessage(err.Error()),
 	)
 }
 
 // requestURL returns the URL of the request that produced hr, or a
 // placeholder for responses that were not created by an HTTP client.
+//
+// Only scheme, host and path are included: the LabKit definition of the
+// http_url field requires query strings and fragments to be omitted, and
+// several internal-API callers carry data in the query (keys, user
+// identifiers, usernames) that must not reach the log.
 func requestURL(hr *http.Response) string {
 	if hr.Request != nil && hr.Request.URL != nil {
-		return hr.Request.URL.String()
+		u := *hr.Request.URL
+		u.RawQuery = ""
+		u.Fragment = ""
+		u.User = nil
+		return u.String()
 	}
 
 	return "unknown URL"
