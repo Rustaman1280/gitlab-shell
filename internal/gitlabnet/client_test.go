@@ -61,7 +61,7 @@ func TestParseJSONErrorStaysGenericAndLogsContext(t *testing.T) {
 	}))
 	defer server.Close()
 
-		// The query string and fragment carry data that must not reach the
+	// The query string and fragment carry data that must not reach the
 	// log (keys, user identifiers, usernames), so the logged URL must
 	// contain only scheme, host and path.
 	url := server.URL + "/api/v4/internal/lfs_authenticate?key=secret-key&user_identifier=42#section"
