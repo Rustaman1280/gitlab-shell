@@ -56,6 +56,25 @@ func checkRetry(ctx context.Context, resp *http.Response, err error) (bool, erro
 	return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 }
 
+// retryErrorHandler hands a final 429 back so it surfaces as a non-System APIError.
+func retryErrorHandler(resp *http.Response, err error, numTries int) (*http.Response, error) {
+	if err == nil && resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+		return resp, nil
+	}
+
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
+	// DefaultRetryPolicy drops its error, so exhausted 5xx retries arrive with none.
+	if err == nil {
+		return nil, fmt.Errorf("giving up after %d attempt(s)", numTries)
+	}
+
+	// Wrapped because NewTransportAPIError checks the cause for context.Canceled.
+	return nil, fmt.Errorf("giving up after %d attempt(s): %w", numTries, err)
+}
+
 // HTTPClient provides an HTTP client with retry capabilities.
 // Fields other than Host must be safe to share across shallow copies,
 // because GitlabNetClient.WithHost creates a copy with a different Host
@@ -155,6 +174,7 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 	c.HTTPClient.Timeout = ReadTimeout(readTimeoutSeconds)
 	c.PrepareRetry = refreshJWTBeforeRetry
 	c.CheckRetry = checkRetry
+	c.ErrorHandler = retryErrorHandler
 
 	// The internal API (/api/v4/internal/*) must never be redirected. Go's
 	// default redirect policy follows 3xx responses and, on a 301/302/303,

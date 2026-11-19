@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	internalAPIPath        = "/api/v4/internal"
-	defaultUserAgent       = "GitLab-Shell"
-	jwtTTL                 = time.Minute
-	jwtIssuer              = "gitlab-shell"
-	internalAPIUnreachable = "Internal API unreachable"
+	internalAPIPath         = "/api/v4/internal"
+	defaultUserAgent        = "GitLab-Shell"
+	jwtTTL                  = time.Minute
+	jwtIssuer               = "gitlab-shell"
+	internalAPIUnreachable  = "Internal API unreachable"
+	tooManyRequestsFallback = "This endpoint has been requested too many times. Try again later."
 )
 
 // ShellAPIRequestHeader carries the JWT used to authenticate GitLab Shell requests.
@@ -176,6 +177,15 @@ func parseError(resp *http.Response) error {
 		return nil
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return &APIError{
+			Msg:        tooManyRequestsMessage(resp.Body),
+			StatusCode: resp.StatusCode,
+			System:     IsSystemErrorStatus(resp.StatusCode),
+		}
+	}
+
 	parsedResponse := &ErrorResponse{}
 
 	if err := json.NewDecoder(resp.Body).Decode(parsedResponse); err != nil || parsedResponse.Message == "" {
@@ -202,6 +212,31 @@ func parseError(resp *http.Response) error {
 		StatusCode: resp.StatusCode,
 		System:     IsSystemErrorStatus(resp.StatusCode),
 	}
+}
+
+// Rails rate limited responses return {"message":{"error":"..."}}, which doesn't decode
+// into ErrorResponse. The text can vary by rate limit, so pass the text unchanged to the client.
+func tooManyRequestsMessage(body io.Reader) string {
+	var parsed struct {
+		Message json.RawMessage `json:"message"`
+	}
+	if err := json.NewDecoder(body).Decode(&parsed); err != nil {
+		return tooManyRequestsFallback
+	}
+
+	var message string
+	if err := json.Unmarshal(parsed.Message, &message); err == nil && message != "" {
+		return message
+	}
+
+	var nested struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(parsed.Message, &nested); err == nil && nested.Error != "" {
+		return nested.Error
+	}
+
+	return tooManyRequestsFallback
 }
 
 func checkResponse(response *http.Response, respErr error) (*http.Response, error) {
