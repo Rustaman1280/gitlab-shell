@@ -88,8 +88,7 @@ type Response struct {
 	Who              string
 	StatusCode       int
 	// NeedAudit indicates whether git event should be audited to rails.
-	NeedAudit   bool            `json:"need_audit"`
-	RetryConfig json.RawMessage `json:"retry_config,omitempty"`
+	NeedAudit bool `json:"need_audit"`
 	// SSHOverHTTPBodyFraming is the request body framing version the cell's
 	// Workhorse can unwrap on SSH-over-HTTP pack requests. Empty when unsupported.
 	SSHOverHTTPBodyFraming string `json:"ssh_over_http_body_framing"`
