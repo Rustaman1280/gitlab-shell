@@ -79,6 +79,10 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 	packet := make([]byte, int(packetLength))
 	copy(packet, lengthPrefix)
 	if _, err := io.ReadFull(reader, packet[4:]); err != nil {
+		if err == io.EOF {
+			// The length prefix was already read, so the packet is cut off.
+			err = io.ErrUnexpectedEOF
+		}
 		return nil, err
 	}
 
