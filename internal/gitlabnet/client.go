@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -57,12 +58,31 @@ func logFailedParse(hr *http.Response, err error) {
 		ctx = hr.Request.Context()
 	}
 
-	log.FromContext(ctx).ErrorContext(ctx, "Failed to parse internal API response",
+	logger := parseLogger(ctx)
+	logger.ErrorContext(ctx, "Failed to parse internal API response",
 		log.HTTPURL(requestURL(hr)),
 		log.HTTPStatusCode(hr.StatusCode),
 		log.ContentType(hr.Header.Get("Content-Type")),
 		log.ErrorMessage(err.Error()),
 	)
+}
+// parseLogger returns the logger attached to ctx, or the default logger
+// when the request carries no context at all.
+//
+// log.FromContext cannot be trusted with a context-less request: its
+// fallback is a fresh logger writing to os.Stderr, not slog.Default().
+// The lfstransfer client builds its requests with retryablehttp, which
+// attaches no context, so on that path the record would be printed to
+// the SSH client's stderr — the URL and decode error included — instead
+// of reaching gitlab-shell.log, which internal/logger.ConfigureLogger
+// points slog.Default() at. Requests that do carry a context keep the
+// request logger, including its correlation ID.
+func parseLogger(ctx context.Context) *slog.Logger {
+	if ctx == context.Background() {
+		return slog.Default()
+	}
+
+		return log.FromContext(ctx)
 }
 
 // requestURL returns the URL of the request that produced hr, or a
