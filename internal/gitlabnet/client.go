@@ -125,7 +125,7 @@ func (g *GlID) DeployTokenID() (int, bool) {
 
 // ParseGlID parses a GitLab gl_id string into its typed representation.
 //
-// Known gl_id formats (see https://gitlab.com/gitlab-org/gitlab-shell/-/blob/master/lib/gitlab/gl_id.rb):
+// Known gl_id formats (see https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/gl_id.rb):
 //   - "user-<N>"         → UserID() returns (N, true)
 //   - "deploy-token-<N>" → DeployTokenID() returns (N, true)
 //
