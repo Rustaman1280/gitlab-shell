@@ -117,49 +117,50 @@ func TestParseJSONWithoutContextLoggerUsesDefaultLogger(t *testing.T) {
 	}))
 	defer server.Close()
 
-		// Capture os.Stderr for the duration of the call.
-		origStderr := os.Stderr
-		stderrR, stderrW, err := os.Pipe()
-		require.NoError(t, err)
-		os.Stderr = stderrW
-		defer func() { os.Stderr = origStderr }()
-	
-			// Stand in for the configured default logger with a capturing one.
-			handler, records := newCapturingLogHandler()
-			origDefault := slog.Default()
-			slog.SetDefault(slog.New(handler))
-			defer slog.SetDefault(origDefault)
-		
-				// Build the request exactly the way the lfstransfer client does:
-				// retryablehttp.NewRequest attaches no context.
-				url := server.URL + "/api/v4/internal/lfs/objects/batch?key=secret-key"
-				req, err := retryablehttp.NewRequest(http.MethodPost, url, nil)
-				require.NoError(t, err)
-			
-					resp, err := http.DefaultClient.Do(req.Request)
-					require.NoError(t, err)
-					defer func() { _ = resp.Body.Close() }()
-				
-						var dst struct {
-							Message string `json:"message"`
-						}
-						err = ParseJSON(resp, &dst)
-						require.EqualError(t, err, "parsing failed")
+	// Capture os.Stderr for the duration of the call.
+	origStderr := os.Stderr
+	stderrR, stderrW, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stderr = stderrW
+	defer func() { os.Stderr = origStderr }()
 
-						require.NoError(t, stderrW.Close())
-						stderrBytes, err := io.ReadAll(stderrR)
-						require.NoError(t, err)
-						require.NotContains(t, string(stderrBytes), "Failed to parse internal API response")
+	// Stand in for the configured default logger with a capturing one.
+	handler, records := newCapturingLogHandler()
+	origDefault := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	defer slog.SetDefault(origDefault)
 
-						require.Len(t, *records, 1)
-						record := (*records)[0]
-						require.Equal(t, slog.LevelError, record.Level)
-						require.Equal(t, "Failed to parse internal API response", record.Message)
-						require.Contains(t, record.Values, server.URL+"/api/v4/internal/lfs/objects/batch")
-						require.NotContains(t, strings.Join(record.Values, " "), "secret-key")
-						require.Contains(t, record.Values, "200")
-						require.Contains(t, record.Values, "text/html")
+	// Build the request exactly the way the lfstransfer client does:
+	// retryablehttp.NewRequest attaches no context.
+	url := server.URL + "/api/v4/internal/lfs/objects/batch?key=secret-key"
+	req, err := retryablehttp.NewRequest(http.MethodPost, url, nil)
+	require.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req.Request)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	var dst struct {
+		Message string `json:"message"`
+	}
+	err = ParseJSON(resp, &dst)
+	require.EqualError(t, err, "parsing failed")
+
+	require.NoError(t, stderrW.Close())
+	stderrBytes, err := io.ReadAll(stderrR)
+	require.NoError(t, err)
+	require.NotContains(t, string(stderrBytes), "Failed to parse internal API response")
+
+	require.Len(t, *records, 1)
+	record := (*records)[0]
+	require.Equal(t, slog.LevelError, record.Level)
+	require.Equal(t, "Failed to parse internal API response", record.Message)
+	require.Contains(t, record.Values, server.URL+"/api/v4/internal/lfs/objects/batch")
+	require.NotContains(t, strings.Join(record.Values, " "), "secret-key")
+	require.Contains(t, record.Values, "200")
+	require.Contains(t, record.Values, "text/html")
 }
+
 func TestParseGlID(t *testing.T) {
 	tests := []struct {
 		desc              string
