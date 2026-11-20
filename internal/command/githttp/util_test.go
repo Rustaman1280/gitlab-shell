@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -398,7 +399,7 @@ func TestExecuteBoundsInfoRefsByReadTimeout(t *testing.T) {
 					output := &bytes.Buffer{}
 					cmd := command.build(
 						&config.Config{HTTPSettings: config.HTTPSettingsConfig{ReadTimeoutSeconds: tc.readTimeoutSeconds}},
-						&readwriter.ReadWriter{Out: output, In: strings.NewReader("")},
+						&readwriter.ReadWriter{Out: output, In: strings.NewReader(flush)},
 						&accessverifier.Response{Payload: accessverifier.CustomPayload{Data: accessverifier.CustomPayloadData{PrimaryRepo: url}}},
 					)
 
@@ -421,15 +422,15 @@ func TestExecuteBoundsInfoRefsByReadTimeout(t *testing.T) {
 	}
 }
 
-func TestReadReceivePackRequestDoesNotWaitForPackDataOnDeletion(t *testing.T) {
+func TestReadReceivePackRequestForwardsPackOnlyWhenNeeded(t *testing.T) {
 	const refName = " refs/heads/debug"
 	const flush = "0000"
 	const packData = "PACK-data"
-	sha1Delete := "0066" + strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + refName
-	sha256Delete := "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("0", 64) + refName
-	sha256Update := "0096" + strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + refName
-	sha1Shallow := "0035shallow " + strings.Repeat("a", 40) + "\n"
-	sha256Shallow := "004dshallow " + strings.Repeat("a", 64) + "\n"
+	sha1Delete := pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + refName)
+	sha256Delete := pktLine(strings.Repeat("a", 64) + " " + strings.Repeat("0", 64) + refName)
+	sha256Update := pktLine(strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + refName)
+	sha1Shallow := pktLine("shallow " + strings.Repeat("a", 40) + "\n")
+	sha256Shallow := pktLine("shallow " + strings.Repeat("a", 64) + "\n")
 
 	for _, tc := range []struct {
 		desc         string
@@ -440,24 +441,25 @@ func TestReadReceivePackRequestDoesNotWaitForPackDataOnDeletion(t *testing.T) {
 		{desc: "SHA-256 deletion", request: sha256Delete + flush},
 		{desc: "SHA-1 shallow clone deletion", request: sha1Shallow + sha1Delete + flush},
 		{desc: "SHA-256 shallow clone deletion", request: sha256Shallow + sha256Delete + flush},
-		{desc: "SHA-256 update forwards pack data", request: sha256Update + flush, wantPackData: true},
+		{desc: "SHA-256 update forwards pack data read with commands", request: sha256Update + flush, wantPackData: true},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			release := make(chan struct{})
 			defer close(release)
 
-			var trailer io.Reader = strings.NewReader(packData)
+			// Keep commands and pack in one reader to catch read-ahead data loss.
+			var in io.Reader = strings.NewReader(tc.request + packData)
 			if !tc.wantPackData {
-				trailer = readerFunc(func([]byte) (int, error) {
+				in = io.MultiReader(strings.NewReader(tc.request), readerFunc(func([]byte) (int, error) {
 					<-release
 					return 0, io.EOF
-				})
+				}))
 			}
 			w := &recordingBodyWriter{t: t}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				readReceivePackRequest(io.MultiReader(strings.NewReader(tc.request), trailer), w)
+				readReceivePackRequest(in, w)
 			}()
 
 			select {
@@ -472,6 +474,57 @@ func TestReadReceivePackRequestDoesNotWaitForPackDataOnDeletion(t *testing.T) {
 			}
 			assert.Equal(t, wantBody, string(w.Bytes()))
 			assert.True(t, w.closed)
+			assert.NoError(t, w.closeErr)
+		})
+	}
+}
+
+var debugRefUpdatePacket = pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("b", 40) + " refs/heads/debug")
+
+func TestReadReceivePackRequestReadErrors(t *testing.T) {
+	for _, tc := range []struct {
+		desc     string
+		request  string
+		wantBody string
+		wantErr  error
+	}{
+		{desc: "truncated packet", request: "0010abc", wantErr: io.ErrUnexpectedEOF},
+		{desc: "length header only", request: "0010", wantErr: io.ErrUnexpectedEOF},
+		{desc: "invalid length prefix", request: "zzzz", wantErr: strconv.ErrSyntax},
+		{desc: "partial length prefix", request: "00", wantErr: io.ErrUnexpectedEOF},
+		{desc: "empty input", request: "", wantErr: io.ErrUnexpectedEOF},
+		{desc: "missing flush", request: debugRefUpdatePacket, wantBody: debugRefUpdatePacket, wantErr: io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			w := &recordingBodyWriter{t: t}
+
+			readReceivePackRequest(strings.NewReader(tc.request), w)
+
+			assert.True(t, w.closed)
+			require.ErrorIs(t, w.closeErr, tc.wantErr)
+			assert.Equal(t, tc.wantBody, string(w.Bytes()))
+		})
+	}
+}
+
+func TestReadReceivePackRequestWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		desc        string
+		request     string
+		failAtWrite int
+	}{
+		{desc: "command phase", request: debugRefUpdatePacket + debugRefUpdatePacket + "0000", failAtWrite: 1},
+		{desc: "pack phase", request: debugRefUpdatePacket + "0000" + "PACK-data", failAtWrite: 3},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			writeErr := errors.New("body failed")
+			w := &recordingBodyWriter{t: t, writeErr: writeErr, failAtWrite: tc.failAtWrite}
+
+			readReceivePackRequest(strings.NewReader(tc.request), w)
+
+			assert.True(t, w.closed)
+			require.ErrorIs(t, w.closeErr, writeErr)
+			assert.Equal(t, tc.failAtWrite, w.Writes())
 		})
 	}
 }

@@ -1,8 +1,10 @@
 package githttp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -188,15 +190,35 @@ func readUploadPackRequest(in io.Reader, w bodyWriter) {
 	}
 }
 
+// Delete-only clients wait for a response without closing stdin, so close the
+// request body at the command flush rather than waiting for EOF.
 func readReceivePackRequest(in io.Reader, w bodyWriter) {
-	var needsPackData bool
+	err := forwardReceivePackRequest(in, w)
+	if err != nil {
+		slog.Error("failed to forward receive-pack request", log.ErrorMessage(err.Error()))
+	}
 
-	scanner := pktline.NewScanner(in)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		_, err := w.Write(line)
+	if closeErr := w.CloseWithError(err); closeErr != nil {
+		slog.Error("failed to close writer", log.ErrorMessage(closeErr.Error()))
+	}
+}
+
+// Commands must end with a flush. Reuse the buffered reader for pack data
+// so any pack bytes read ahead with the commands are preserved.
+func forwardReceivePackRequest(in io.Reader, w io.Writer) error {
+	br := bufio.NewReader(in)
+	needsPackData := false
+	for {
+		line, err := pktline.ReadPacket(br)
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
 		if err != nil {
-			slog.Error("failed to write line", log.ErrorMessage(err.Error()))
+			return fmt.Errorf("read packet: %w", err)
+		}
+
+		if _, err := w.Write(line); err != nil {
+			return fmt.Errorf("write packet: %w", err)
 		}
 
 		if pktline.IsFlush(line) {
@@ -208,15 +230,12 @@ func readReceivePackRequest(in io.Reader, w bodyWriter) {
 		}
 	}
 
-	if needsPackData {
-		_, err := io.Copy(w, in)
-		if err != nil {
-			slog.Error("failed to copy", log.ErrorMessage(err.Error()))
-		}
+	if !needsPackData {
+		return nil
 	}
 
-	err := w.Close()
-	if err != nil {
-		slog.Error("failed to close writer", log.ErrorMessage(err.Error()))
+	if _, err := io.Copy(w, br); err != nil {
+		return fmt.Errorf("copy pack data: %w", err)
 	}
+	return nil
 }

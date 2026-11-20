@@ -2,6 +2,8 @@ package pktline
 
 import (
 	"bytes"
+	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -76,17 +78,18 @@ func TestReadPacket(t *testing.T) {
 		desc    string
 		input   string
 		want    string
-		wantErr bool
+		wantErr error
 	}{
 		{desc: "flush packet", input: "0000trailing", want: "0000"},
 		{desc: "delimiter packet", input: "0001trailing", want: "0001"},
 		{desc: "response end packet", input: "0002trailing", want: "0002"},
 		{desc: "reserved packet", input: "0003trailing", want: "0003"},
 		{desc: "data packet", input: "000Ahello\ntrailing", want: "000Ahello\n"},
-		{desc: "empty input", wantErr: true},
-		{desc: "incomplete prefix", input: "000", wantErr: true},
-		{desc: "non-hexadecimal prefix", input: "zzzz", wantErr: true},
-		{desc: "incomplete data", input: "0008abc", wantErr: true},
+		{desc: "empty input", wantErr: io.EOF},
+		{desc: "incomplete prefix", input: "000", wantErr: io.ErrUnexpectedEOF},
+		{desc: "non-hexadecimal prefix", input: "zzzz", wantErr: strconv.ErrSyntax},
+		{desc: "length prefix only", input: "0008", wantErr: io.ErrUnexpectedEOF},
+		{desc: "incomplete data", input: "0008abc", wantErr: io.ErrUnexpectedEOF},
 	}
 
 	for _, tc := range testCases {
@@ -95,8 +98,8 @@ func TestReadPacket(t *testing.T) {
 
 			packet, err := ReadPacket(reader)
 
-			if tc.wantErr {
-				require.Error(t, err)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
