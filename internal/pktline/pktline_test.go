@@ -2,6 +2,7 @@ package pktline
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -146,6 +147,31 @@ func TestIsShallow(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.in, func(t *testing.T) {
 			require.Equal(t, tc.shallow, IsShallow([]byte(tc.in)))
+		})
+	}
+}
+
+func TestHasCapability(t *testing.T) {
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	command := strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + " refs/heads/debug"
+
+	testCases := []struct {
+		desc string
+		in   string
+		has  bool
+	}{
+		{desc: "listed capability", in: pkt(command + "\x00 report-status-v2 side-band-64k push-options object-format=sha1 agent=git/2.50.0"), has: true},
+		{desc: "last capability with trailing newline", in: pkt(command + "\x00 report-status-v2 push-options\n"), has: true},
+		{desc: "capability not listed", in: pkt(command + "\x00 report-status-v2 side-band-64k object-format=sha1"), has: false},
+		{desc: "no capability list", in: pkt(strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + " refs/heads/push-options"), has: false},
+		{desc: "capability as a token prefix", in: pkt(command + "\x00 push-options-extra"), has: false},
+		{desc: "capability inside a value", in: pkt(command + "\x00 agent=push-options"), has: false},
+		{desc: "empty input", in: "", has: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			require.Equal(t, tc.has, HasCapability([]byte(tc.in), "push-options"))
 		})
 	}
 }

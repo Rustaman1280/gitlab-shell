@@ -431,6 +431,12 @@ func TestReadReceivePackRequestForwardsPackOnlyWhenNeeded(t *testing.T) {
 	sha256Update := pktLine(strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + refName)
 	sha1Shallow := pktLine("shallow " + strings.Repeat("a", 40) + "\n")
 	sha256Shallow := pktLine("shallow " + strings.Repeat("a", 64) + "\n")
+	sha1Caps := "\x00 report-status-v2 side-band-64k push-options object-format=sha1 agent=git/2.50.0"
+	sha256Caps := "\x00 report-status-v2 side-band-64k push-options object-format=sha256 agent=git/2.50.0"
+	sha1DeleteWithOptions := pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + refName + sha1Caps)
+	sha256DeleteWithOptions := pktLine(strings.Repeat("a", 64) + " " + strings.Repeat("0", 64) + refName + sha256Caps)
+	sha256UpdateWithOptions := pktLine(strings.Repeat("a", 64) + " " + strings.Repeat("b", 64) + refName + sha256Caps)
+	ciSkip := pktLine("ci.skip")
 
 	for _, tc := range []struct {
 		desc         string
@@ -442,6 +448,12 @@ func TestReadReceivePackRequestForwardsPackOnlyWhenNeeded(t *testing.T) {
 		{desc: "SHA-1 shallow clone deletion", request: sha1Shallow + sha1Delete + flush},
 		{desc: "SHA-256 shallow clone deletion", request: sha256Shallow + sha256Delete + flush},
 		{desc: "SHA-256 update forwards pack data read with commands", request: sha256Update + flush, wantPackData: true},
+		{desc: "SHA-1 deletion with push options", request: sha1DeleteWithOptions + flush + ciSkip + flush},
+		{desc: "SHA-256 deletion with push options", request: sha256DeleteWithOptions + flush + ciSkip + flush},
+		{desc: "shallow clone deletion with push options", request: sha1Shallow + sha1DeleteWithOptions + flush + ciSkip + flush},
+		{desc: "deletion with an empty push options list", request: sha1DeleteWithOptions + flush + flush},
+		{desc: "SHA-256 update with push options forwards pack data read with commands", request: sha256UpdateWithOptions + flush + ciSkip + flush, wantPackData: true},
+		{desc: "honors push options on the second command like receive-pack", request: sha1Delete + sha1DeleteWithOptions + flush + ciSkip + flush},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			release := make(chan struct{})
@@ -479,7 +491,10 @@ func TestReadReceivePackRequestForwardsPackOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
-var debugRefUpdatePacket = pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("b", 40) + " refs/heads/debug")
+var (
+	debugRefUpdatePacket   = pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("b", 40) + " refs/heads/debug")
+	debugRefDeletionPacket = pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + " refs/heads/debug\x00 report-status-v2 push-options")
+)
 
 func TestReadReceivePackRequestReadErrors(t *testing.T) {
 	for _, tc := range []struct {
@@ -494,6 +509,7 @@ func TestReadReceivePackRequestReadErrors(t *testing.T) {
 		{desc: "partial length prefix", request: "00", wantErr: io.ErrUnexpectedEOF},
 		{desc: "empty input", request: "", wantErr: io.ErrUnexpectedEOF},
 		{desc: "missing flush", request: debugRefUpdatePacket, wantBody: debugRefUpdatePacket, wantErr: io.ErrUnexpectedEOF},
+		{desc: "missing push options flush", request: debugRefDeletionPacket + "0000" + pktLine("ci.skip"), wantBody: debugRefDeletionPacket + "0000" + pktLine("ci.skip"), wantErr: io.ErrUnexpectedEOF},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			w := &recordingBodyWriter{t: t}
@@ -512,9 +528,11 @@ func TestReadReceivePackRequestWriteErrors(t *testing.T) {
 		desc        string
 		request     string
 		failAtWrite int
+		wantBody    string
 	}{
 		{desc: "command phase", request: debugRefUpdatePacket + debugRefUpdatePacket + "0000", failAtWrite: 1},
-		{desc: "pack phase", request: debugRefUpdatePacket + "0000" + "PACK-data", failAtWrite: 3},
+		{desc: "pack phase", request: debugRefUpdatePacket + "0000" + "PACK-data", failAtWrite: 3, wantBody: debugRefUpdatePacket + "0000"},
+		{desc: "push options phase", request: debugRefDeletionPacket + "0000" + pktLine("ci.skip") + "0000", failAtWrite: 3, wantBody: debugRefDeletionPacket + "0000"},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			writeErr := errors.New("body failed")
@@ -525,6 +543,7 @@ func TestReadReceivePackRequestWriteErrors(t *testing.T) {
 			assert.True(t, w.closed)
 			require.ErrorIs(t, w.closeErr, writeErr)
 			assert.Equal(t, tc.failAtWrite, w.Writes())
+			assert.Equal(t, tc.wantBody, string(w.Bytes()))
 		})
 	}
 }

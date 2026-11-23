@@ -191,7 +191,8 @@ func readUploadPackRequest(in io.Reader, w bodyWriter) {
 }
 
 // Delete-only clients wait for a response without closing stdin, so close the
-// request body at the command flush rather than waiting for EOF.
+// request body after the commands and any push options rather than waiting for
+// EOF. Push certificates are not handled: GitLab does not advertise push-cert.
 func readReceivePackRequest(in io.Reader, w bodyWriter) {
 	err := forwardReceivePackRequest(in, w)
 	if err != nil {
@@ -203,30 +204,20 @@ func readReceivePackRequest(in io.Reader, w bodyWriter) {
 	}
 }
 
-// Commands must end with a flush. Reuse the buffered reader for pack data
-// so any pack bytes read ahead with the commands are preserved.
+// Commands must end with a flush. Push options follow, through their own flush,
+// when any command requests the push-options capability. Reuse the buffered
+// reader for pack data so any pack bytes read ahead with the commands are
+// preserved.
 func forwardReceivePackRequest(in io.Reader, w io.Writer) error {
 	br := bufio.NewReader(in)
-	needsPackData := false
-	for {
-		line, err := pktline.ReadPacket(br)
-		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
-		}
-		if err != nil {
-			return fmt.Errorf("read packet: %w", err)
-		}
+	needsPackData, hasPushOptions, err := forwardReceivePackCommands(br, w)
+	if err != nil {
+		return err
+	}
 
-		if _, err := w.Write(line); err != nil {
-			return fmt.Errorf("write packet: %w", err)
-		}
-
-		if pktline.IsFlush(line) {
-			break
-		}
-
-		if !needsPackData && !pktline.IsRefRemoval(line) && !pktline.IsShallow(line) {
-			needsPackData = true
+	if hasPushOptions {
+		if err := forwardPushOptions(br, w); err != nil {
+			return err
 		}
 	}
 
@@ -238,4 +229,53 @@ func forwardReceivePackRequest(in io.Reader, w io.Writer) error {
 		return fmt.Errorf("copy pack data: %w", err)
 	}
 	return nil
+}
+
+func forwardReceivePackCommands(r io.Reader, w io.Writer) (needsPackData, hasPushOptions bool, err error) {
+	for {
+		line, err := forwardPacket(r, w)
+		if err != nil {
+			return false, false, err
+		}
+
+		if pktline.IsFlush(line) {
+			return needsPackData, hasPushOptions, nil
+		}
+
+		if pktline.IsShallow(line) {
+			continue
+		}
+
+		hasPushOptions = hasPushOptions || pktline.HasCapability(line, "push-options")
+		needsPackData = needsPackData || !pktline.IsRefRemoval(line)
+	}
+}
+
+func forwardPushOptions(r io.Reader, w io.Writer) error {
+	for {
+		line, err := forwardPacket(r, w)
+		if err != nil {
+			return err
+		}
+
+		if pktline.IsFlush(line) {
+			return nil
+		}
+	}
+}
+
+// EOF is unexpected here: every packet forwarded this way precedes a flush.
+func forwardPacket(r io.Reader, w io.Writer) ([]byte, error) {
+	line, err := pktline.ReadPacket(r)
+	if errors.Is(err, io.EOF) {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read packet: %w", err)
+	}
+
+	if _, err := w.Write(line); err != nil {
+		return nil, fmt.Errorf("write packet: %w", err)
+	}
+	return line, nil
 }
