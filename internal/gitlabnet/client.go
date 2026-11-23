@@ -2,14 +2,17 @@
 package gitlabnet
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 )
@@ -29,12 +32,77 @@ func GetClient(config *config.Config) (*client.GitlabNetClient, error) {
 }
 
 // ParseJSON decodes JSON from an HTTP response into the provided response interface.
+//
+// When decoding fails, the details needed to diagnose the failure — the
+// request URL, the status code, the content type and the decoding error —
+// are written to the log, so that a non-JSON response from the internal
+// API can be diagnosed from the gitlab-shell logs alone. The returned
+// error stays generic on purpose: several commands print it to the SSH
+// client's stderr, so it must not carry internal API details. See
+// https://gitlab.com/gitlab-org/gitlab-shell/-/issues/888
 func ParseJSON(hr *http.Response, response interface{}) error {
 	if err := json.NewDecoder(hr.Body).Decode(response); err != nil {
+		logFailedParse(hr, err)
+
 		return fmt.Errorf("parsing failed")
 	}
 
 	return nil
+}
+
+// logFailedParse records a JSON decoding failure, together with the
+// request that produced the response, in the server-side log.
+func logFailedParse(hr *http.Response, err error) {
+	ctx := context.Background()
+	if hr.Request != nil {
+		ctx = hr.Request.Context()
+	}
+
+	logger := parseLogger(ctx)
+	logger.ErrorContext(ctx, "Failed to parse internal API response",
+		log.HTTPURL(requestURL(hr)),
+		log.HTTPStatusCode(hr.StatusCode),
+		log.ContentType(hr.Header.Get("Content-Type")),
+		log.ErrorMessage(err.Error()),
+	)
+}
+
+// parseLogger returns the logger attached to ctx, or the default logger
+// when the request carries no context at all.
+//
+// log.FromContext cannot be trusted with a context-less request: its
+// fallback is a fresh logger writing to os.Stderr, not slog.Default().
+// The lfstransfer client builds its requests with retryablehttp, which
+// attaches no context, so on that path the record would be printed to
+// the SSH client's stderr — the URL and decode error included — instead
+// of reaching gitlab-shell.log, which internal/logger.ConfigureLogger
+// points slog.Default() at. Requests that do carry a context keep the
+// request logger, including its correlation ID.
+func parseLogger(ctx context.Context) *slog.Logger {
+	if ctx == context.Background() {
+		return slog.Default()
+	}
+
+	return log.FromContext(ctx)
+}
+
+// requestURL returns the URL of the request that produced hr, or a
+// placeholder for responses that were not created by an HTTP client.
+//
+// Only scheme, host and path are included: the LabKit definition of the
+// http_url field requires query strings and fragments to be omitted, and
+// several internal-API callers carry data in the query (keys, user
+// identifiers, usernames) that must not reach the log.
+func requestURL(hr *http.Response) string {
+	if hr.Request != nil && hr.Request.URL != nil {
+		u := *hr.Request.URL
+		u.RawQuery = ""
+		u.Fragment = ""
+		u.User = nil
+		return u.String()
+	}
+
+	return "unknown URL"
 }
 
 // GlID represents a parsed GitLab gl_id identifier.
