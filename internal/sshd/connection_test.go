@@ -390,6 +390,41 @@ func TestTrackErrorSLIExclusions(t *testing.T) {
 			counted: true,
 		},
 		{
+			desc:    "not our ref under NotFound is not counted",
+			err:     grpcstatus.Error(grpccodes.NotFound, `running upload-pack: cmd wait: exit status 128, stderr: "fatal: git upload-pack: not our ref 0123456789012345678901234567890123456789\n"`),
+			counted: false,
+		},
+		{
+			desc:    "not our ref under Internal is still not counted (older Gitaly)",
+			err:     grpcstatus.Error(grpccodes.Internal, `running upload-pack: cmd wait: exit status 128, stderr: "fatal: git upload-pack: not our ref 0123456789012345678901234567890123456789\n"`),
+			counted: false,
+		},
+		{
+			desc:    "missing object message under NotFound is not counted (SHA-1)",
+			err:     grpcstatus.Error(grpccodes.NotFound, "object 0123456789012345678901234567890123456789 not found"),
+			counted: false,
+		},
+		{
+			desc:    "missing object message under NotFound is not counted (SHA-256)",
+			err:     grpcstatus.Error(grpccodes.NotFound, "object 0123456789012345678901234567890123456789012345678901234567890123 not found"),
+			counted: false,
+		},
+		{
+			desc:    "missing object message with a short object ID is counted",
+			err:     grpcstatus.Error(grpccodes.NotFound, "object 0123abc not found"),
+			counted: true,
+		},
+		{
+			desc:    "unrelated NotFound is counted",
+			err:     grpcstatus.Error(grpccodes.NotFound, "repository not found"),
+			counted: true,
+		},
+		{
+			desc:    "missing object message without a NotFound code is counted",
+			err:     errors.New("object 0123456789012345678901234567890123456789 not found"),
+			counted: true,
+		},
+		{
 			desc:    "genuine internal server error is still counted",
 			err:     grpcstatus.Error(grpccodes.Internal, "running upload-pack: cmd wait: exit status 1"),
 			counted: true,
