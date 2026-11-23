@@ -40,6 +40,28 @@ func IsShallow(pkt []byte) bool {
 	return len(pkt) > 4 && bytes.HasPrefix(pkt[4:], []byte("shallow "))
 }
 
+// HasCapability reports whether the packet's NUL-separated capability list,
+// as sent on a command line of a push, contains capability exactly.
+// It does not match capabilities with values, such as object-format=sha1.
+func HasCapability(pkt []byte, capability string) bool {
+	if len(pkt) <= 4 {
+		return false
+	}
+
+	_, capabilities, found := bytes.Cut(pkt[4:], []byte{0})
+	if !found {
+		return false
+	}
+
+	for _, c := range bytes.Fields(capabilities) {
+		if string(c) == capability {
+			return true
+		}
+	}
+
+	return false
+}
+
 // IsFlush detects the special flush packet '0000'
 func IsFlush(pkt []byte) bool {
 	return bytes.Equal(pkt, PktFlush())
