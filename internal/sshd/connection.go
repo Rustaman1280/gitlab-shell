@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -288,6 +289,13 @@ func (c *connection) trackError(ctx context.Context, err error) {
 	log.FromContext(ctx).WarnContext(ctx, "connection: session error", log.ErrorMessage(msg))
 }
 
+// missingObjectNotFound matches the message Gitaly gives a NotFound upload-pack
+// session when the client asked for an object the repository does not have:
+// "object <oid> not found", with a SHA-1 (40) or SHA-256 (64) object ID. Gitaly
+// versions that return the same outcome with the raw git stderr are matched by
+// NotOurRefError instead.
+var missingObjectNotFound = regexp.MustCompile(`\bobject (?:[0-9a-f]{40}|[0-9a-f]{64}) not found\b`)
+
 // excludedFromSLI reports whether a session error is an expected or client-caused
 // outcome that must not count toward the error SLI. See the brokenPipeError and
 // copyResponseEOFError constants for why those fragments are matched differently.
@@ -295,6 +303,13 @@ func excludedFromSLI(msg string, code grpccodes.Code) bool {
 	switch code {
 	case grpccodes.Canceled, grpccodes.Unavailable:
 		return true
+	case grpccodes.NotFound:
+		// A client asking for an object the repository does not have is not a
+		// server fault. Gitaly returns NotFound for it; the Internal case below
+		// stays for nodes that still run a Gitaly that answers Internal.
+		if strings.Contains(msg, NotOurRefError) || missingObjectNotFound.MatchString(msg) {
+			return true
+		}
 	case grpccodes.Internal:
 		if strings.Contains(msg, NotOurRefError) || strings.Contains(msg, brokenPipeError) {
 			return true
