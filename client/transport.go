@@ -87,8 +87,8 @@ func ConfigureConnectionPool(t *http.Transport) *http.Transport {
 // connections, so it dials again and the balancer can pick another backend.
 // This only happens on the error path; other callers redial at most once.
 // It is best-effort: a concurrent request can flush the pool before the failed
-// connection is back in it, and the retry backoff (at least 1s) normally
-// covers that.
+// connection is back in it, and the retry backoff (at least 1s, unless the
+// server sends a shorter Retry-After) normally covers that.
 type connectionGuard struct {
 	next              *http.Transport
 	dropOnNextRequest atomic.Bool

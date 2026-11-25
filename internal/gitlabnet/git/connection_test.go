@@ -50,6 +50,9 @@ func TestRequestsDoNotReuseConnections(t *testing.T) {
 			for range requests {
 				response, err := client.InfoRefs(context.Background(), "git-upload-pack")
 				require.NoError(t, err)
+				if protocol == "http2" {
+					require.Equal(t, 2, response.ProtoMajor)
+				}
 				_, _ = io.Copy(io.Discard, response.Body)
 				require.NoError(t, response.Body.Close())
 
