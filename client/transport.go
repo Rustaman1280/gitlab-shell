@@ -86,6 +86,9 @@ func ConfigureConnectionPool(t *http.Transport) *http.Transport {
 // After the failed response is closed, the next request first drops the idle
 // connections, so it dials again and the balancer can pick another backend.
 // This only happens on the error path; other callers redial at most once.
+// It is best-effort: a concurrent request can flush the pool before the failed
+// connection is back in it, and the retry backoff (at least 1s) normally
+// covers that.
 type connectionGuard struct {
 	next              *http.Transport
 	dropOnNextRequest atomic.Bool
@@ -120,11 +123,6 @@ func (b *dropIdleOnClose) Close() error {
 	err := b.ReadCloser.Close()
 	b.guard.dropOnNextRequest.Store(true)
 	return err
-}
-
-// DefaultTransport returns a clone of the default HTTP transport.
-func DefaultTransport() http.RoundTripper {
-	return http.DefaultTransport.(*http.Transport).Clone()
 }
 
 // NewTransport creates a new transport with logging, tracing, and correlation handling.

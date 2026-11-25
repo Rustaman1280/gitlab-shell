@@ -12,17 +12,17 @@ import (
 	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
-// geoTransport opens a connection per request, including redirect hops.
-// Reusing connections for pack streams over HTTP/2 is not validated (see
-// !1391 and !1569).
-func geoTransport() http.RoundTripper {
+// gitTransport serves Geo git-over-HTTP and Cells SSH-over-HTTP. It opens a
+// connection per request, including redirect hops, because reusing connections
+// for pack streams over HTTP/2 is not validated (see !1391 and !1569).
+func gitTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
 	return transport
 }
 
 var httpClient = &http.Client{
-	Transport:     client.NewTransport(geoTransport()),
+	Transport:     client.NewTransport(gitTransport()),
 	CheckRedirect: checkRedirect,
 }
 

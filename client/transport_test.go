@@ -182,7 +182,7 @@ func doRoundTrip(t *testing.T, url string) *[]capturedRecord {
 	handler, records := newCapturingHandler()
 	ctx := log.WithLogger(context.Background(), slog.New(handler))
 
-	transport := NewTransport(DefaultTransport())
+	transport := NewTransport(http.DefaultTransport.(*http.Transport).Clone())
 	c := retryablehttp.NewClient()
 	c.Logger = nil
 	c.RetryMax = 0
