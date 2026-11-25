@@ -13,10 +13,12 @@ import (
 	httpclient "gitlab.com/gitlab-org/gitlab-shell/v14/client"
 )
 
+const protocolHTTP2 = "http2"
+
 // Geo git-over-HTTP (also used for Cells SSH-over-HTTP) opens a connection
 // per request, and per redirect hop, over HTTP/1 and HTTP/2.
 func TestRequestsDoNotReuseConnections(t *testing.T) {
-	for _, protocol := range []string{"http1", "http2"} {
+	for _, protocol := range []string{"http1", protocolHTTP2} {
 		t.Run(protocol, func(t *testing.T) {
 			var newConns atomic.Int64
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +33,7 @@ func TestRequestsDoNotReuseConnections(t *testing.T) {
 					newConns.Add(1)
 				}
 			}
-			if protocol == "http2" {
+			if protocol == protocolHTTP2 {
 				srv.EnableHTTP2 = true
 				srv.StartTLS()
 
@@ -50,7 +52,7 @@ func TestRequestsDoNotReuseConnections(t *testing.T) {
 			for range requests {
 				response, err := client.InfoRefs(context.Background(), "git-upload-pack")
 				require.NoError(t, err)
-				if protocol == "http2" {
+				if protocol == protocolHTTP2 {
 					require.Equal(t, 2, response.ProtoMajor)
 				}
 				_, _ = io.Copy(io.Discard, response.Body)
