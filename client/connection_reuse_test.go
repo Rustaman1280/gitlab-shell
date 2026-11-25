@@ -39,7 +39,11 @@ func startCountingServer(t *testing.T, scheme string) (string, string, *atomic.I
 
 	switch scheme {
 	case "unix":
-		socket := filepath.Join(t.TempDir(), "gitlab.sock")
+		// t.TempDir() paths can exceed the unix socket path limit (104 bytes on macOS).
+		socketDir, err := os.MkdirTemp("", "http")
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, os.RemoveAll(socketDir)) })
+		socket := filepath.Join(socketDir, "gitlab.sock")
 		listener, err := net.Listen("unix", socket)
 		require.NoError(t, err)
 		srv.Listener = listener
