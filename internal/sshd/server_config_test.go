@@ -333,7 +333,7 @@ func TestUserCertificateHandling(t *testing.T) {
 			desc: "rate limited",
 			cert: rateLimitedUserCert,
 			expectedErr: &ssh.BannerError{
-				Err:     &client.APIError{Msg: "Internal API error (429)", StatusCode: http.StatusTooManyRequests, System: false},
+				Err:     &client.APIError{Msg: "This endpoint has been requested too many times. Try again later.", StatusCode: http.StatusTooManyRequests, System: false},
 				Message: tooManyRequestsBanner,
 			},
 		}, {

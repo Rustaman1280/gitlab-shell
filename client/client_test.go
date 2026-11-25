@@ -521,6 +521,54 @@ func TestParseErrorMessage(t *testing.T) {
 			body:    `null`,
 			wantMsg: "Internal API error (504)",
 		},
+		{
+			desc:    "a 429 with a string message passes it through",
+			status:  http.StatusTooManyRequests,
+			body:    `{"message":"Slow down"}`,
+			wantMsg: "Slow down",
+		},
+		{
+			desc:    "a 429 with the Rails rate-limit body passes message.error through",
+			status:  http.StatusTooManyRequests,
+			body:    `{"message":{"error":"Too many pushes to this project. Try again later."}}`,
+			wantMsg: "Too many pushes to this project. Try again later.",
+		},
+		{
+			desc:    "a 429 with a plain-text body uses the fixed message",
+			status:  http.StatusTooManyRequests,
+			body:    "Too Many Requests",
+			wantMsg: tooManyRequestsFallback,
+		},
+		{
+			desc:    "a 429 with an empty body uses the fixed message",
+			status:  http.StatusTooManyRequests,
+			body:    "",
+			wantMsg: tooManyRequestsFallback,
+		},
+		{
+			desc:    "a 429 without a message uses the fixed message",
+			status:  http.StatusTooManyRequests,
+			body:    `{"error":"429 Too Many Requests"}`,
+			wantMsg: tooManyRequestsFallback,
+		},
+		{
+			desc:    "a 429 with an empty message uses the fixed message",
+			status:  http.StatusTooManyRequests,
+			body:    `{"message":""}`,
+			wantMsg: tooManyRequestsFallback,
+		},
+		{
+			desc:    "a 429 with an empty message.error uses the fixed message",
+			status:  http.StatusTooManyRequests,
+			body:    `{"message":{"error":""}}`,
+			wantMsg: tooManyRequestsFallback,
+		},
+		{
+			desc:    "message.error is only read for a 429",
+			status:  http.StatusForbidden,
+			body:    `{"message":{"error":"Not for you"}}`,
+			wantMsg: "Internal API error (403)",
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			resp := &http.Response{
@@ -716,6 +764,56 @@ func TestRetryOnFailure(t *testing.T) {
 	}
 	require.EqualError(t, err, "Internal API unreachable")
 	require.Equal(t, 3, reqAttempts)
+}
+
+func TestRetryOnTooManyRequests(t *testing.T) {
+	var attempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"message":{"error":"Too many pushes to this project. Try again later."}}`)
+	}))
+	defer srv.Close()
+
+	httpClient, err := NewHTTPClientWithOpts(srv.URL, "/", "", "", 1, defaultHTTPOpts)
+	require.NoError(t, err)
+	client, err := NewGitlabNetClient("", "", "", httpClient)
+	require.NoError(t, err)
+
+	resp, err := client.Post(context.Background(), "/allowed", map[string]string{})
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	require.Nil(t, resp)
+	require.EqualValues(t, 3, attempts.Load())
+	require.Equal(t, &APIError{
+		Msg:        "Too many pushes to this project. Try again later.",
+		StatusCode: http.StatusTooManyRequests,
+		System:     false,
+	}, err)
+}
+
+func TestRetryErrorHandlerKeepsCancellationCause(t *testing.T) {
+	body := &closeTrackingBody{Reader: strings.NewReader("rate limited")}
+	last := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: body}
+
+	resp, err := retryErrorHandler(last, context.Canceled, 3) //nolint:bodyclose // the handler closes the body and returns a nil response
+
+	require.Nil(t, resp)
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, body.closed)
+}
+
+type closeTrackingBody struct {
+	io.Reader
+	closed bool
+}
+
+func (b *closeTrackingBody) Close() error {
+	b.closed = true
+	return nil
 }
 
 func TestWithoutRetryOnTooManyRequests(t *testing.T) {
