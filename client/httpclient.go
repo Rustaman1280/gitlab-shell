@@ -211,12 +211,12 @@ func IsSystemErrorStatus(code int) bool {
 func buildSocketTransport(gitlabURL, gitlabRelativeURLRoot string) (*http.Transport, string) {
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
 
-	transport := &http.Transport{
+	transport := ConfigureConnectionPool(&http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dialer := net.Dialer{}
 			return dialer.DialContext(ctx, "unix", socketPath)
 		},
-	}
+	})
 
 	host := socketBaseURL
 	gitlabRelativeURLRoot = strings.Trim(gitlabRelativeURLRoot, "/")
@@ -260,9 +260,9 @@ func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, 
 		tlsConfig.Certificates = []tls.Certificate{cert}
 	}
 
-	transport := &http.Transport{
+	transport := ConfigureConnectionPool(&http.Transport{
 		TLSClientConfig: tlsConfig,
-	}
+	})
 
 	return transport, gitlabURL, err
 }
@@ -275,7 +275,7 @@ func addCertToPool(certPool *x509.CertPool, fileName string) {
 }
 
 func buildHTTPTransport(gitlabURL string) (*http.Transport, string) {
-	return &http.Transport{}, gitlabURL
+	return ConfigureConnectionPool(&http.Transport{}), gitlabURL
 }
 
 // ReadTimeout returns the HTTP read timeout for the configured seconds.

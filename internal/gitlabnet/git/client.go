@@ -139,6 +139,11 @@ func (c *Client) do(request *http.Request) (*http.Response, error) {
 		}
 	}
 
+	// Geo git-over-HTTP keeps one connection per request. Pack streams can end
+	// with a half-closed HTTP/2 connection, which a reused connection would
+	// inherit.
+	request.Close = true
+
 	// Over HTTP/2, closing a response body waits for the request body to finish
 	// sending, but SSH stdin stays silent until git gets a reply. Canceling the
 	// request before closing ends that wait.

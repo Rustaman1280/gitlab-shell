@@ -45,7 +45,7 @@ func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
 		t, host := buildSocketTransport(cfg.GitlabURL, cfg.RelativeURLRoot)
 		return t, host, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpProtocol):
-		return &http.Transport{}, cfg.GitlabURL, nil
+		return client.ConfigureConnectionPool(&http.Transport{}), cfg.GitlabURL, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpsProtocol):
 		t, err := buildHTTPSTransport(cfg)
 		if err != nil {
@@ -66,11 +66,11 @@ func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
 // client package.
 func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper, string) {
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
-	transport := &http.Transport{
+	transport := client.ConfigureConnectionPool(&http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		},
-	}
+	})
 	host := socketBaseURL
 	if r := strings.Trim(relativeURLRoot, "/"); r != "" {
 		host = host + "/" + r
@@ -101,12 +101,12 @@ func buildHTTPSTransport(cfg *Config) (http.RoundTripper, error) {
 		return nil, err
 	}
 
-	return &http.Transport{
+	return client.ConfigureConnectionPool(&http.Transport{
 		TLSClientConfig: &tls.Config{
 			RootCAs:    certPool,
 			MinVersion: tls.VersionTLS12,
 		},
-	}, nil
+	}), nil
 }
 
 // appendCaFile loads a single PEM CA certificate file into pool.

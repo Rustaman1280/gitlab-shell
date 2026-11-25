@@ -23,7 +23,6 @@ func (rt *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if ok {
 		request.Header.Add("X-Forwarded-For", originalRemoteIP)
 	}
-	request.Close = true
 	request.Header.Add("User-Agent", defaultUserAgent)
 
 	start := time.Now()
@@ -60,6 +59,21 @@ func (rt *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	log.FromContext(ctx).InfoContext(ctx, "Finished HTTP request")
 	return response, nil
+}
+
+const (
+	// maxIdleConnsPerHost covers a busy gitlab-sshd; net/http keeps only 2 by default.
+	maxIdleConnsPerHost = 100
+	// idleConnTimeout drops unused connections; net/http defaults to never.
+	idleConnTimeout = 90 * time.Second
+)
+
+// ConfigureConnectionPool lets t keep idle connections to the internal API for
+// reuse instead of closing them or letting them pile up forever.
+func ConfigureConnectionPool(t *http.Transport) *http.Transport {
+	t.MaxIdleConnsPerHost = maxIdleConnsPerHost
+	t.IdleConnTimeout = idleConnTimeout
+	return t
 }
 
 // DefaultTransport returns a clone of the default HTTP transport.
