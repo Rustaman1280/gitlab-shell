@@ -12,8 +12,17 @@ import (
 	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
+// geoTransport opens a connection per request, including redirect hops.
+// Reusing connections for pack streams over HTTP/2 is not validated (see
+// !1391 and !1569).
+func geoTransport() http.RoundTripper {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	return transport
+}
+
 var httpClient = &http.Client{
-	Transport:     client.NewTransport(client.DefaultTransport()),
+	Transport:     client.NewTransport(geoTransport()),
 	CheckRedirect: checkRedirect,
 }
 
@@ -138,11 +147,6 @@ func (c *Client) do(request *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-
-	// Geo git-over-HTTP keeps one connection per request. Pack streams can end
-	// with a half-closed HTTP/2 connection, which a reused connection would
-	// inherit.
-	request.Close = true
 
 	// Over HTTP/2, closing a response body waits for the request body to finish
 	// sending, but SSH stdin stays silent until git gets a reply. Canceling the

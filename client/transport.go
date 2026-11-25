@@ -2,8 +2,10 @@
 package client
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/gitlab-org/labkit/correlation"
@@ -64,8 +66,10 @@ func (rt *transport) RoundTrip(request *http.Request) (*http.Response, error) {
 const (
 	// maxIdleConnsPerHost covers a busy gitlab-sshd; net/http keeps only 2 by default.
 	maxIdleConnsPerHost = 100
-	// idleConnTimeout drops unused connections; net/http defaults to never.
-	idleConnTimeout = 90 * time.Second
+	// idleConnTimeout drops unused connections before NGINX does (its
+	// keepalive_timeout is 65s), so a request is not sent on a connection the
+	// server is closing; net/http defaults to never.
+	idleConnTimeout = 55 * time.Second
 )
 
 // ConfigureConnectionPool lets t keep idle connections to the internal API for
@@ -74,6 +78,48 @@ func ConfigureConnectionPool(t *http.Transport) *http.Transport {
 	t.MaxIdleConnsPerHost = maxIdleConnsPerHost
 	t.IdleConnTimeout = idleConnTimeout
 	return t
+}
+
+// connectionGuard stops a retry from reusing the connection that returned a
+// 5xx. Behind a layer 4 balancer (a Kubernetes Service), a pooled connection
+// stays on one backend, so a retry would hit the same unhealthy pod again.
+// After the failed response is closed, the next request first drops the idle
+// connections, so it dials again and the balancer can pick another backend.
+// This only happens on the error path; other callers redial at most once.
+type connectionGuard struct {
+	next              *http.Transport
+	dropOnNextRequest atomic.Bool
+}
+
+// NewConnectionGuard wraps transport so that connections which returned a 5xx
+// are not reused.
+func NewConnectionGuard(transport *http.Transport) http.RoundTripper {
+	return &connectionGuard{next: transport}
+}
+
+// RoundTrip implements http.RoundTripper.
+func (g *connectionGuard) RoundTrip(request *http.Request) (*http.Response, error) {
+	if g.dropOnNextRequest.Swap(false) {
+		g.next.CloseIdleConnections()
+	}
+
+	response, err := g.next.RoundTrip(request)
+	if err == nil && response.StatusCode >= http.StatusInternalServerError {
+		response.Body = &dropIdleOnClose{ReadCloser: response.Body, guard: g}
+	}
+
+	return response, err
+}
+
+type dropIdleOnClose struct {
+	io.ReadCloser
+	guard *connectionGuard
+}
+
+func (b *dropIdleOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.guard.dropOnNextRequest.Store(true)
+	return err
 }
 
 // DefaultTransport returns a clone of the default HTTP transport.

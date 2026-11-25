@@ -106,12 +106,13 @@ func New(cfg *Config) (*Client, error) {
 	//      from context as the X-Request-Id header, matching the old transport chain.
 	//
 	// Retries are handled at the call site via httpclient.Client.DoWithRetry.
-	transport = &forwardedIPTransport{next: transport}
-	transport = metrics.NewRoundTripper(transport)
-	transport = correlation.NewInstrumentedRoundTripper(transport)
+	roundTripper := client.NewConnectionGuard(transport)
+	roundTripper = &forwardedIPTransport{next: roundTripper}
+	roundTripper = metrics.NewRoundTripper(roundTripper)
+	roundTripper = correlation.NewInstrumentedRoundTripper(roundTripper)
 
 	inner := httpclient.NewWithConfig(&httpclient.Config{
-		Transport: transport,
+		Transport: roundTripper,
 		Timeout:   client.ReadTimeout(cfg.ReadTimeoutSeconds),
 	})
 

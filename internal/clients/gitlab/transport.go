@@ -39,7 +39,7 @@ const (
 // The returned transport is passed to httpclient.NewWithConfig as
 // Config.Transport, which layers LabKit's OTel tracing and structured logging
 // on top of it.
-func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
+func buildTransport(cfg *Config) (*http.Transport, string, error) {
 	switch {
 	case strings.HasPrefix(cfg.GitlabURL, unixSocketProtocol):
 		t, host := buildSocketTransport(cfg.GitlabURL, cfg.RelativeURLRoot)
@@ -64,7 +64,7 @@ func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
 // supplied by net/http and always opens the socket path extracted from the
 // original http+unix:// URL, which is the same approach used by the existing
 // client package.
-func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper, string) {
+func buildSocketTransport(gitlabURL, relativeURLRoot string) (*http.Transport, string) {
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
 	transport := client.ConfigureConnectionPool(&http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -88,7 +88,7 @@ func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper,
 // An error is returned if a specified CA file cannot be read or if it contains
 // no valid PEM certificates, making misconfigured TLS explicit at startup
 // rather than failing silently at connection time.
-func buildHTTPSTransport(cfg *Config) (http.RoundTripper, error) {
+func buildHTTPSTransport(cfg *Config) (*http.Transport, error) {
 	certPool, err := x509.SystemCertPool()
 	if err != nil {
 		certPool = x509.NewCertPool()

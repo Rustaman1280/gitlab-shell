@@ -151,7 +151,7 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 	c.RetryWaitMax = hcc.retryWaitMax
 	c.RetryWaitMin = hcc.retryWaitMin
 	c.Logger = nil
-	c.HTTPClient.Transport = NewTransport(transport)
+	c.HTTPClient.Transport = NewTransport(NewConnectionGuard(transport))
 	c.HTTPClient.Timeout = ReadTimeout(readTimeoutSeconds)
 	c.PrepareRetry = refreshJWTBeforeRetry
 	c.CheckRetry = checkRetry

@@ -2,11 +2,12 @@ package gitlab_test
 
 import (
 	"context"
-	"fmt"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/clients/gitlab"
 )
 
-func startCountingServer(t *testing.T, unix bool) (string, *atomic.Int64) {
+func startCountingServer(t *testing.T, scheme string) (string, string, *atomic.Int64) {
 	t.Helper()
 
 	var newConns atomic.Int64
@@ -30,26 +31,33 @@ func startCountingServer(t *testing.T, unix bool) (string, *atomic.Int64) {
 	}
 	t.Cleanup(srv.Close)
 
-	if !unix {
+	switch scheme {
+	case "unix":
+		socket := filepath.Join(t.TempDir(), "gitlab.sock")
+		listener, err := net.Listen("unix", socket)
+		require.NoError(t, err)
+		srv.Listener = listener
 		srv.Start()
-		return srv.URL, &newConns
+		return "http+unix://" + socket, "", &newConns
+	case "https":
+		srv.StartTLS()
+		caFile := filepath.Join(t.TempDir(), "ca.pem")
+		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		require.NoError(t, os.WriteFile(caFile, certPEM, 0o600))
+		return srv.URL, caFile, &newConns
+	default:
+		srv.Start()
+		return srv.URL, "", &newConns
 	}
-
-	socket := filepath.Join(t.TempDir(), "gitlab.sock")
-	listener, err := net.Listen("unix", socket)
-	require.NoError(t, err)
-	srv.Listener = listener
-	srv.Start()
-	return "http+unix://" + socket, &newConns
 }
 
 func TestRequestsReuseConnections(t *testing.T) {
 	const rounds, concurrency = 10, 20
 
-	for _, unix := range []bool{true, false} {
-		t.Run(fmt.Sprintf("unix=%t", unix), func(t *testing.T) {
-			url, newConns := startCountingServer(t, unix)
-			c, err := gitlab.New(&gitlab.Config{GitlabURL: url, Secret: testSecret, ReadTimeoutSeconds: 5})
+	for _, scheme := range []string{"unix", "http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			url, caFile, newConns := startCountingServer(t, scheme)
+			c, err := gitlab.New(&gitlab.Config{GitlabURL: url, CaFile: caFile, Secret: testSecret, ReadTimeoutSeconds: 5})
 			require.NoError(t, err)
 
 			for range rounds {
