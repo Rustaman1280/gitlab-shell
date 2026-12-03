@@ -164,6 +164,10 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 		return nil, err
 	}
 
+	if err = validateAlgorithmLists(cfg.Server); err != nil {
+		return nil, err
+	}
+
 	trustedUserCAKeySet, err := parseTrustedUserCAKeys(cfg.Server.TrustedUserCAKeys)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load trusted user CA keys: %w", err)
@@ -538,6 +542,113 @@ func validatePublicKeyAlgorithms(algorithms []string) error {
 func (s *serverConfig) configurePublicKeyAlgorithms(sshCfg *ssh.ServerConfig) {
 	if len(s.cfg.Server.PublicKeyAlgorithms) > 0 {
 		sshCfg.PublicKeyAuthAlgorithms = s.cfg.Server.PublicKeyAlgorithms
+	}
+}
+
+// validateAlgorithmLists checks kex_algorithms, ciphers and macs at startup.
+// x/crypto's SetDefaults silently drops names it does not know, and when a list ends
+// up empty it restores the full default list on the next call, so a hardening list
+// whose every entry was dropped would widen the server beyond its defaults instead of
+// narrowing it. Running SetDefaults on a probe asks x/crypto itself which names it
+// accepts, aliases included. Only that widening case (every configured name for a
+// setting rejected) is fatal; a partially recognized list is narrower than the
+// defaults, which is what the admin intended, so each dropped name is only warned.
+func validateAlgorithmLists(server config.ServerConfig) error {
+	probe := ssh.Config{
+		KeyExchanges: server.KexAlgorithms,
+		Ciphers:      server.Ciphers,
+		MACs:         server.MACs,
+	}
+	probe.SetDefaults()
+
+	// A probe with no configured names reports the names x/crypto accepts for each
+	// setting. It is FIPS-filtered automatically under FIPS, so it lists valid names.
+	defaults := ssh.Config{}
+	defaults.SetDefaults()
+
+	lists := []struct {
+		setting    string
+		noun       string
+		configured []string
+		accepted   []string
+		available  []string
+	}{
+		{"kex_algorithms", "key exchange algorithm", server.KexAlgorithms, probe.KeyExchanges, defaults.KeyExchanges},
+		{"ciphers", "cipher", server.Ciphers, probe.Ciphers, defaults.Ciphers},
+		{"macs", "MAC algorithm", server.MACs, probe.MACs, defaults.MACs},
+	}
+
+	var widened []string
+	for _, list := range lists {
+		dropped := unsupportedAlgorithms(list.configured, list.accepted)
+		if len(dropped) == 0 {
+			continue
+		}
+
+		// Every configured name was rejected: the setting would fall back to the full
+		// defaults and widen the server. Collect every setting rather than returning on
+		// the first, so the admin can fix all the lists in one go.
+		if len(list.accepted) == 0 {
+			widened = append(widened, fmt.Sprintf("%s (rejected: %s; available: %s)",
+				list.setting, quoteList(dropped), quoteList(list.available)))
+			continue
+		}
+
+		// Some names survived, so the server is narrower than the defaults — what the
+		// admin intended. Warn per dropped name instead of refusing to start.
+		warnDroppedAlgorithms(list.setting, list.noun, dropped)
+	}
+
+	if len(widened) > 0 {
+		return fmt.Errorf("every configured algorithm was rejected%s, which would restore the full defaults: %s",
+			fipsHint(), strings.Join(widened, "; "))
+	}
+
+	return nil
+}
+
+// fipsHint returns a note to append to algorithm-rejection messages when FIPS mode is
+// enabled, where x/crypto only registers FIPS-approved algorithms.
+func fipsHint() string {
+	if fips.Enabled() {
+		return " (not available in FIPS mode)"
+	}
+
+	return ""
+}
+
+// quoteList renders names as a comma-separated list of quoted strings.
+func quoteList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = fmt.Sprintf("%q", name)
+	}
+
+	return strings.Join(quoted, ", ")
+}
+
+// unsupportedAlgorithms returns the configured names missing from accepted, i.e. the
+// ones x/crypto dropped when SetDefaults ran on the probe.
+func unsupportedAlgorithms(configured, accepted []string) []string {
+	var dropped []string
+	for _, algo := range configured {
+		if !slices.Contains(accepted, algo) {
+			dropped = append(dropped, algo)
+		}
+	}
+
+	return dropped
+}
+
+// warnDroppedAlgorithms logs one warning per dropped name for a setting that still
+// keeps at least one accepted algorithm.
+func warnDroppedAlgorithms(setting, noun string, dropped []string) {
+	for _, algo := range dropped {
+		slog.Default().Warn(
+			fmt.Sprintf("ignoring unsupported %s%s", noun, fipsHint()),
+			slog.String("setting", setting),
+			slog.String("algorithm", algo),
+		)
 	}
 }
 
