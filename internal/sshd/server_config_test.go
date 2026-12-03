@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -160,51 +161,76 @@ func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestNewServerConfig_RejectsUnrecognizedAlgorithms(t *testing.T) {
+func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 
 	for _, tc := range []struct {
-		desc   string
-		server config.ServerConfig
-		err    string
+		desc string
+		// errMatch is a substring the startup error must contain; "" means no error.
+		errMatch string
+		// warnMatch lists substrings a warning log must contain; empty skips the check.
+		warnMatch []string
+		// skipInFIPS marks cases whose names are only recognized outside FIPS mode.
+		skipInFIPS bool
+		server     config.ServerConfig
 	}{
-		{
-			desc:   "kex_algorithms",
-			server: config.ServerConfig{KexAlgorithms: []string{"curve25519-sha256", "curve25519-sha257"}},
-			err:    `unsupported algorithm in kex_algorithms: "curve25519-sha257"`,
-		},
-		{
-			desc:   "ciphers",
-			server: config.ServerConfig{Ciphers: []string{"aes256-gcm@openssh.com", "aes512-gcm@openssh.com"}},
-			err:    `unsupported algorithm in ciphers: "aes512-gcm@openssh.com"`,
-		},
-		{
-			desc:   "macs",
-			server: config.ServerConfig{MACs: []string{"bogus-mac"}},
-			err:    `unsupported algorithm in macs: "bogus-mac"`,
-		},
 		{
 			// Every name is dropped, so the field goes nil and the second
 			// SetDefaults, inside NewServerConn, restores the full default list.
-			// This is the case that widens the server instead of narrowing it.
-			desc:   "every configured name unrecognized",
-			server: config.ServerConfig{KexAlgorithms: []string{"bogus1", "bogus2"}},
-			err:    `unsupported algorithm in kex_algorithms: "bogus1"`,
+			// This is the case that widens the server, so it must fail at startup.
+			desc:     "every configured kex name is unrecognized",
+			server:   config.ServerConfig{KexAlgorithms: []string{"bogus1", "bogus2"}},
+			errMatch: `kex_algorithms (rejected: "bogus1", "bogus2"`,
+		},
+		{
+			desc:     "every configured mac name is unrecognized",
+			server:   config.ServerConfig{MACs: []string{"bogus-mac"}},
+			errMatch: `macs (rejected: "bogus-mac"`,
+		},
+		{
+			// A recognized name survives, so the server is narrower than the
+			// defaults: warn about the dropped name rather than refusing to start.
+			desc:      "some kex names are unrecognized",
+			server:    config.ServerConfig{KexAlgorithms: []string{"ecdh-sha2-nistp256", "curve25519-sha257"}},
+			warnMatch: []string{"ignoring unsupported key exchange algorithm", "curve25519-sha257"},
+		},
+		{
+			desc:      "some cipher names are unrecognized",
+			server:    config.ServerConfig{Ciphers: []string{"aes128-ctr", "aes512-gcm@openssh.com"}},
+			warnMatch: []string{"ignoring unsupported cipher", "aes512-gcm@openssh.com"},
 		},
 		{
 			desc:   "empty list, meaning use the defaults",
 			server: config.ServerConfig{KexAlgorithms: []string{}},
 		},
 		{
-			desc: "recognized names, including an alias and a legacy algorithm",
+			desc: "recognized FIPS-approved names",
+			server: config.ServerConfig{
+				KexAlgorithms: []string{"ecdh-sha2-nistp256"},
+				Ciphers:       []string{"aes128-ctr"},
+				MACs:          []string{"hmac-sha2-256"},
+			},
+		},
+		{
+			desc:       "recognized names, including an alias and a legacy algorithm",
+			skipInFIPS: true,
 			server: config.ServerConfig{
 				KexAlgorithms: []string{"curve25519-sha256@libssh.org"},
-				Ciphers:       []string{"aes128-ctr"},
+				Ciphers:       []string{"chacha20-poly1305@openssh.com"},
 				MACs:          []string{"hmac-sha2-256", "hmac-sha1"},
 			},
 		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
+			if tc.skipInFIPS && fips.Enabled() {
+				t.Skip("FIPS mode restricts SSH algorithms; non-approved names are filtered by x/crypto")
+			}
+
+			buf := &syncBuffer{}
+			originalDefault := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(originalDefault) })
+
 			tc.server.Listen = localhostIP
 			tc.server.ConcurrentSessionsLimit = 1
 			tc.server.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
@@ -213,10 +239,15 @@ func TestNewServerConfig_RejectsUnrecognizedAlgorithms(t *testing.T) {
 				&config.Config{GitlabURL: localhostURL, User: testUser, Server: tc.server},
 			)
 
-			if tc.err == "" {
+			if tc.errMatch == "" {
 				require.NoError(t, err)
 			} else {
-				require.EqualError(t, err, tc.err)
+				require.ErrorContains(t, err, tc.errMatch)
+			}
+
+			logs := string(buf.Bytes())
+			for _, want := range tc.warnMatch {
+				require.Contains(t, logs, want)
 			}
 		})
 	}
