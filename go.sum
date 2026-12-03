@@ -547,8 +547,8 @@ gitlab.com/gitlab-org/gitaly/v19 v19.5.3 h1:jXxTNlHWCuIVQAUkRnf9Ae/yJ3GyF+zVYHDY
 gitlab.com/gitlab-org/gitaly/v19 v19.5.3/go.mod h1:b6a/avsKNiZw04T9sToRuIgfUBrS9OecWNuKIqMpxzI=
 gitlab.com/gitlab-org/go/reopen v1.0.0 h1:6BujZ0lkkjGIejTUJdNO1w56mN1SI10qcVQyQlOPM+8=
 gitlab.com/gitlab-org/go/reopen v1.0.0/go.mod h1:D6OID8YJDzEVZNYW02R/Pkj0v8gYFSIhXFTArAsBQw8=
-gitlab.com/gitlab-org/labkit v1.65.5 h1:1kAum3EomkTE7XV7AcAEYPIvf0uro/ZSP5OCPKWZppk=
-gitlab.com/gitlab-org/labkit v1.65.5/go.mod h1:qbodOBZd9rMQmqmfwoiovNHH3uB0v9XSMOqJ9yQW/cs=
+gitlab.com/gitlab-org/labkit v1.66.0 h1:JzMD8Y3qJGhQOPIo9hwi/ZcXAO6VREhqDuGWNm8CR/8=
+gitlab.com/gitlab-org/labkit v1.66.0/go.mod h1:EN8X5PuzYpyWGzZ80qYyPXzqy3mOO8mQO4eUoqIZ6Lc=
 gitlab.com/gitlab-org/labkit/v2 v2.72.1 h1:KBRF5G/5zsaL2DCgUFPq2Y//jsW2u1Gx9uwIKB2t2mM=
 gitlab.com/gitlab-org/labkit/v2 v2.72.1/go.mod h1:aromrESbl2DcZr/IqL6p1WO0c1vIwXCzvQQvEzwZls0=
 go.flipt.io/flipt/errors v1.45.0 h1:hT7QwjSb+cKscvvdHfqQBbV/GW0tpBz4SHv0oUJbUrA=
