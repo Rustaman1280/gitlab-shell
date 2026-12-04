@@ -54,7 +54,6 @@ type Gitaly struct {
 
 // CustomPayloadData represents custom payload data
 type CustomPayloadData struct {
-	APIEndpoints                    []string          `json:"api_endpoints"`
 	Username                        string            `json:"gl_username"`
 	PrimaryRepo                     string            `json:"primary_repo"`
 	UserID                          string            `json:"gl_id,omitempty"`

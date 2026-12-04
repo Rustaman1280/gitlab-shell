@@ -24,10 +24,6 @@
   "payload": {
     "action": "geo_proxy_to_primary",
     "data": {
-      "api_endpoints": [
-        "geo/proxy_git_ssh/info_refs_upload_pack",
-        "geo/proxy_git_ssh/upload_pack"
-      ],
       "gl_username": "custom",
       "primary_repo": "https://repo/path",
       "request_headers": { "Authorization": "Bearer token" }
