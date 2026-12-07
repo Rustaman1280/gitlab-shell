@@ -3,7 +3,9 @@ package sshd
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -922,12 +924,19 @@ func TestWriteProgressTimeoutUnblocksStalledSSHChannel(t *testing.T) {
 	initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
 	initialSessionErrors := testutil.ToFloat64(metrics.SliSshdSessionsErrorsTotal)
 
-	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
+	hostKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	hostSigner, err := ssh.NewSignerFromKey(hostKey)
 	require.NoError(t, err)
 
-	srvCfg := &ssh.ServerConfig{NoClientAuth: true}
+	srvCfg := &ssh.ServerConfig{
+		Config: ssh.Config{
+			KeyExchanges: []string{"ecdh-sha2-nistp384"},
+			Ciphers:      []string{"aes256-ctr"},
+			MACs:         []string{"hmac-sha2-256-etm@openssh.com"},
+		},
+		NoClientAuth: true,
+	}
 	srvCfg.AddHostKey(hostSigner)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
