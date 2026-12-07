@@ -24,6 +24,7 @@ const (
 	sshdHitMaxSessionsName                    = "concurrent_limited_sessions_total"
 	sshdSessionDurationSecondsName            = "session_duration_seconds"
 	sshdSessionEstablishedDurationSecondsName = "session_established_duration_seconds"
+	sshdWriteStallSessionsTotalName           = "write_stall_sessions_total"
 
 	sliSshdSessionsTotalName       = "gitlab_sli:shell_sshd_sessions:total"
 	sliSshdSessionsErrorsTotalName = "gitlab_sli:shell_sshd_sessions:errors_total"
@@ -87,6 +88,16 @@ var (
 			Subsystem: sshdSubsystem,
 			Name:      sshdHitMaxSessionsName,
 			Help:      "The number of times the concurrent sessions limit was hit in gitlab-shell sshd.",
+		},
+	)
+
+	// SshdWriteStallSessionsTotal is the number of SSH sessions terminated because writing to the channel stalled.
+	SshdWriteStallSessionsTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: sshdSubsystem,
+			Name:      sshdWriteStallSessionsTotalName,
+			Help:      "The number of SSH sessions terminated because writing to the channel stalled.",
 		},
 	)
 

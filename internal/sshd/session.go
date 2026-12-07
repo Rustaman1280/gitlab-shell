@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/gitlab-org/labkit/v2/log"
@@ -29,6 +31,7 @@ type session struct {
 	// State set up by the connection
 	cfg                 *config.Config
 	channel             ssh.Channel
+	conn                io.Closer
 	gitlabKeyID         string
 	gitlabKrb5Principal string
 	gitlabUsername      string
@@ -40,6 +43,9 @@ type session struct {
 	execCmd            string
 	gitProtocolVersion string
 	started            time.Time
+
+	// commandFactory overrides command construction in tests.
+	commandFactory func(sshenv.Env, *readwriter.ReadWriter) (command.Command, error)
 }
 
 type execRequest struct {
@@ -171,12 +177,21 @@ func (s *session) handleShell(ctx context.Context, req *ssh.Request) (context.Co
 		NamespacePath:      s.namespace,
 	}
 
-	countingWriter := &readwriter.CountingWriter{W: s.channel}
+	cmdCtx, cmdCancel := context.WithCancel(ctx)
+	defer cmdCancel()
+
+	var cmdName atomic.Value
+	out, errOut, monitor := s.wrapOutputWriters(ctx, &cmdName, cmdCancel)
+	if monitor != nil {
+		defer monitor.close()
+	}
+
+	countingWriter := &readwriter.CountingWriter{W: out}
 
 	rw := &readwriter.ReadWriter{
 		Out:    countingWriter,
 		In:     s.channel,
-		ErrOut: s.channel.Stderr(),
+		ErrOut: errOut,
 	}
 
 	cmd, err := s.getCommand(env, rw)
@@ -185,27 +200,84 @@ func (s *session) handleShell(ctx context.Context, req *ssh.Request) (context.Co
 		return s.handleCommandError(ctx, err)
 	}
 
-	cmdName := reflect.TypeOf(cmd).String()
+	name := reflect.TypeOf(cmd).String()
+	cmdName.Store(name)
 
 	establishSessionDuration := time.Since(s.started).Seconds()
 	log.FromContext(ctx).InfoContext(ctx, "session: handleShell: executing command",
 		slog.Any("env", env),
-		slog.String("command", cmdName),
+		slog.String("command", name),
 		slog.Float64("established_session_duration_s", establishSessionDuration),
 	)
 	metrics.SshdSessionEstablishedDuration.Observe(establishSessionDuration)
 
-	ctxWithLogData, err := cmd.Execute(ctx)
+	ctxWithLogData, err := cmd.Execute(cmdCtx)
 
 	logData := extractLogDataFromContext(ctxWithLogData)
 	logData.WrittenBytes = countingWriter.N
 
-	ctxWithLogData = context.WithValue(ctx, command.LogDataKey, logData)
+	return s.finalizeCommand(ctx, logData, err, errOut, monitor)
+}
+
+func (s *session) wrapOutputWriters(
+	ctx context.Context,
+	cmdName *atomic.Value,
+	cmdCancel context.CancelFunc,
+) (io.Writer, io.Writer, *writeProgressMonitor) {
+	var out io.Writer = s.channel
+	var errOut io.Writer = s.channel.Stderr()
+
+	if s.cfg == nil || s.cfg.Server.WriteProgressTimeout <= 0 {
+		return out, errOut, nil
+	}
+
+	timeout := time.Duration(s.cfg.Server.WriteProgressTimeout)
+	monitor := newWriteProgressMonitor(timeout, func() {
+		name, _ := cmdName.Load().(string)
+		s.onWriteStall(ctx, name, timeout, cmdCancel)
+	})
+
+	return monitor.wrap(out), monitor.wrap(errOut), monitor
+}
+
+func (s *session) onWriteStall(ctx context.Context, cmdName string, timeout time.Duration, cmdCancel context.CancelFunc) {
+	metrics.SshdWriteStallSessionsTotal.Inc()
+	log.FromContext(ctx).WarnContext(ctx, "session: handleShell: write progress timeout exceeded, terminating session",
+		slog.String("command", cmdName),
+		slog.String("outcome", writeStallOutcome),
+		slog.Float64("write_progress_timeout_s", timeout.Seconds()),
+	)
+
+	cmdCancel()
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	if s.channel != nil {
+		_ = s.channel.Close()
+	}
+}
+
+func (s *session) finalizeCommand(
+	ctx context.Context,
+	logData command.LogData,
+	err error,
+	errOut io.Writer,
+	monitor *writeProgressMonitor,
+) (context.Context, uint32, error) {
+	ctxWithLogData := context.WithValue(ctx, command.LogDataKey, logData)
+
+	if monitor != nil && monitor.stalled() {
+		return ctxWithLogData, 1, wrapWriteStallError(err)
+	}
 
 	if err != nil {
 		grpcStatus := grpcstatus.Convert(err)
 		if grpcStatus.Code() != grpccodes.Internal {
-			s.toStderr(ctx, "ERROR: %v\n", grpcStatus.Message())
+			s.writeToStderr(ctx, errOut, "ERROR: %v\n", grpcStatus.Message())
+		}
+
+		if monitor != nil && monitor.stalled() {
+			return ctxWithLogData, 1, wrapWriteStallError(err)
 		}
 
 		return ctxWithLogData, 1, err
@@ -214,6 +286,17 @@ func (s *session) handleShell(ctx context.Context, req *ssh.Request) (context.Co
 	log.FromContext(ctx).InfoContext(ctx, "session: handleShell: command executed successfully")
 
 	return ctxWithLogData, 0, nil
+}
+
+func wrapWriteStallError(err error) error {
+	if err == nil {
+		return errWriteStall
+	}
+	if errors.Is(err, errWriteStall) {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", errWriteStall, err)
 }
 
 func (s *session) handleCommandError(ctx context.Context, err error) (context.Context, uint32, error) {
@@ -227,6 +310,10 @@ func (s *session) handleCommandError(ctx context.Context, err error) (context.Co
 }
 
 func (s *session) getCommand(env sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
+	if s.commandFactory != nil {
+		return s.commandFactory(env, rw)
+	}
+
 	var cmd command.Command
 	var err error
 
@@ -242,9 +329,13 @@ func (s *session) getCommand(env sshenv.Env, rw *readwriter.ReadWriter) (command
 }
 
 func (s *session) toStderr(ctx context.Context, format string, args ...interface{}) {
+	s.writeToStderr(ctx, s.channel.Stderr(), format, args...)
+}
+
+func (s *session) writeToStderr(ctx context.Context, w io.Writer, format string, args ...interface{}) {
 	out := fmt.Sprintf(format, args...)
 	log.FromContext(ctx).DebugContext(ctx, "session: toStderr: output", slog.String("stderr", out))
-	console.DisplayWarningMessage(out, s.channel.Stderr())
+	console.DisplayWarningMessage(out, w)
 }
 
 func (s *session) exit(ctx context.Context, status uint32) {

@@ -429,6 +429,16 @@ func TestTrackErrorSLIExclusions(t *testing.T) {
 			err:     grpcstatus.Error(grpccodes.Internal, "running upload-pack: cmd wait: exit status 1"),
 			counted: true,
 		},
+		{
+			desc:    "write stall error is not counted toward server error SLI",
+			err:     errWriteStall,
+			counted: false,
+		},
+		{
+			desc:    "wrapped write stall error is not counted toward server error SLI",
+			err:     fmt.Errorf("%w: %w", errWriteStall, errors.New("EOF")),
+			counted: false,
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			initial := testutil.ToFloat64(metrics.SliSshdSessionsErrorsTotal)
