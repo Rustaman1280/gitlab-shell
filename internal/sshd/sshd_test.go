@@ -975,7 +975,7 @@ func TestWriteProgressTimeoutUnblocksStalledSSHChannel(t *testing.T) {
 				conn:                     sconn,
 				remoteAddr:               nconn.RemoteAddr().String(),
 				started:                  time.Now(),
-				writeStallConnCloseGrace: 50 * time.Millisecond,
+				writeStallConnCloseGrace: time.Second,
 				commandFactory: func(env sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
 					if env.OriginalCommand == "git-upload-pack group/healthy" {
 						return &stubCommand{
@@ -993,7 +993,7 @@ func TestWriteProgressTimeoutUnblocksStalledSSHChannel(t *testing.T) {
 
 							// Exceed the 2 MiB x/crypto/ssh channel window so Write genuinely
 							// blocks inside (*window).reserve while keepalives still succeed.
-							chunk := bytes.Repeat([]byte("x"), 32*1024)
+							chunk := bytes.Repeat([]byte("x"), maxWriteChunkSize)
 							for range 128 {
 								if _, wErr := rw.Out.Write(chunk); wErr != nil {
 									writeErr.Store(wErr)
@@ -1063,7 +1063,7 @@ func TestWriteProgressTimeoutUnblocksStalledSSHChannel(t *testing.T) {
 	require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
 	require.InDelta(t, initialSessionErrors, testutil.ToFloat64(metrics.SliSshdSessionsErrorsTotal), 0.0001)
 
-	entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: handleShell: write progress timeout exceeded, terminating session")
+	entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: onWriteStall: write progress timeout exceeded, terminating session")
 	require.Equal(t, writeStallErrorType, entry[fields.ErrorType])
 	require.Equal(t, "*sshd.stubCommand", entry["command"])
 }

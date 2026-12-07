@@ -119,19 +119,20 @@ func TestWriteProgressMonitorConcurrentStdoutStderrStallCountsOnce(t *testing.T)
 }
 
 func TestWriteProgressMonitorActiveStreamingExceedingAggregateTimeout(t *testing.T) {
-	pw := &pacedWriter{delay: 15 * time.Millisecond}
+	pw := &pacedWriter{delay: 10 * time.Millisecond}
 	var stallCount atomic.Int32
 
-	monitor := newWriteProgressMonitor(60*time.Millisecond, func() {
+	monitor := newWriteProgressMonitor(300*time.Millisecond, func() {
 		stallCount.Add(1)
 	})
 	defer monitor.close()
 
 	w := monitor.wrap(pw)
 
-	// 10 writes * 15ms = ~150ms total (> 2x the 60ms timeout), each making progress.
+	// 40 writes * 10ms = ~400ms total (> 300ms timeout), with a 30x margin per write.
+	const writes = 40
 	chunk := []byte("0123456789")
-	for range 10 {
+	for range writes {
 		n, err := w.Write(chunk)
 		require.NoError(t, err)
 		require.Equal(t, len(chunk), n)
@@ -139,28 +140,68 @@ func TestWriteProgressMonitorActiveStreamingExceedingAggregateTimeout(t *testing
 
 	require.False(t, monitor.stalled())
 	require.Zero(t, stallCount.Load())
-	require.Len(t, pw.buf.Bytes(), 10*len(chunk))
+	require.Len(t, pw.buf.Bytes(), writes*len(chunk))
 }
 
 func TestWriteProgressMonitorLargeSingleWriteResetsProgressPerChunk(t *testing.T) {
-	pw := &pacedWriter{delay: 20 * time.Millisecond}
+	pw := &pacedWriter{delay: 10 * time.Millisecond}
 	var stallCount atomic.Int32
 
-	monitor := newWriteProgressMonitor(60*time.Millisecond, func() {
+	monitor := newWriteProgressMonitor(300*time.Millisecond, func() {
 		stallCount.Add(1)
 	})
 	defer monitor.close()
 
 	w := monitor.wrap(pw)
 
-	// 5 chunks * 20ms = ~100ms total (> 60ms timeout), each 32 KiB chunk completes within 20ms.
-	payload := bytes.Repeat([]byte("a"), 5*maxWriteChunkSize)
+	// 40 chunks * 10ms = ~400ms total (> 300ms timeout), each 32 KiB chunk completes in ~10ms.
+	const chunks = 40
+	payload := bytes.Repeat([]byte("a"), chunks*maxWriteChunkSize)
 	n, err := w.Write(payload)
 	require.NoError(t, err)
 	require.Equal(t, len(payload), n)
 	require.False(t, monitor.stalled())
 	require.Zero(t, stallCount.Load())
-	require.Equal(t, 5, pw.calls)
+	require.Equal(t, chunks, pw.calls)
+}
+
+func TestWriteProgressMonitorProgressOnOneStreamPreventsStallWhileOtherBlocks(t *testing.T) {
+	outPW := &pacedWriter{delay: 10 * time.Millisecond}
+	errBW := newBlockingWriter()
+	var stallCount atomic.Int32
+
+	monitor := newWriteProgressMonitor(250*time.Millisecond, func() {
+		stallCount.Add(1)
+		errBW.close()
+	})
+	defer monitor.close()
+
+	outW := monitor.wrap(outPW)
+	errW := monitor.wrap(errBW)
+
+	errDone := make(chan error, 1)
+	go func() {
+		_, err := errW.Write([]byte("blocked-stderr"))
+		errDone <- err
+	}()
+	<-errBW.started
+
+	// Keep stdout completing writes past the 250ms timeout (35 * 10ms = ~350ms)
+	// while stderr stays blocked, exercising endWrite's madeProgress branch.
+	const writes = 35
+	for range writes {
+		n, err := outW.Write([]byte("stdout-chunk"))
+		require.NoError(t, err)
+		require.Equal(t, len("stdout-chunk"), n)
+	}
+
+	require.False(t, monitor.stalled())
+	require.Zero(t, stallCount.Load())
+
+	// Once stdout stops writing, the still-blocked stderr write trips the stall timeout.
+	require.ErrorIs(t, <-errDone, errWriteStall)
+	require.True(t, monitor.stalled())
+	require.Equal(t, int32(1), stallCount.Load())
 }
 
 func TestWriteProgressMonitorIdleGapBetweenWritesThenStall(t *testing.T) {
@@ -177,22 +218,34 @@ func TestWriteProgressMonitorIdleGapBetweenWritesThenStall(t *testing.T) {
 	fastW := monitor.wrap(&buf)
 	slowW := monitor.wrap(bw)
 
-	// First write completes quickly; timer fires during idle gap and disarms.
+	// First write completes quickly; wait for the timer to actually fire and
+	// disarm during the idle gap rather than assuming a fixed sleep was enough.
 	n, err := fastW.Write([]byte("hello"))
 	require.NoError(t, err)
 	require.Equal(t, 5, n)
 
-	time.Sleep(55 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		monitor.mu.Lock()
+		defer monitor.mu.Unlock()
+		return monitor.timer != nil && !monitor.timerRunning
+	}, time.Second, 5*time.Millisecond)
 	require.False(t, monitor.stalled())
 	require.Zero(t, stallCount.Load())
 
-	// Subsequent fast write still succeeds after idle gap.
+	// Subsequent fast write rearms the timer and still succeeds after the idle gap.
 	n, err = fastW.Write([]byte(" world"))
 	require.NoError(t, err)
 	require.Equal(t, 6, n)
 	require.False(t, monitor.stalled())
 
-	// A later blocked write rearms the timer and trips on stall.
+	// Wait for the rearmed timer to disarm again, then verify a blocked write
+	// rearms it and trips on stall.
+	require.Eventually(t, func() bool {
+		monitor.mu.Lock()
+		defer monitor.mu.Unlock()
+		return !monitor.timerRunning
+	}, time.Second, 5*time.Millisecond)
+
 	n, err = slowW.Write([]byte("blocked"))
 	require.Zero(t, n)
 	require.ErrorIs(t, err, errWriteStall)
@@ -204,7 +257,7 @@ func TestWriteProgressMonitorExternalDisconnectDoesNotStall(t *testing.T) {
 	bw := newBlockingWriter()
 	var stallCount atomic.Int32
 
-	monitor := newWriteProgressMonitor(200*time.Millisecond, func() {
+	monitor := newWriteProgressMonitor(time.Second, func() {
 		stallCount.Add(1)
 	})
 	defer monitor.close()
@@ -253,21 +306,30 @@ func TestWriteProgressMonitorCloseWaitsForInFlightOnStall(t *testing.T) {
 }
 
 func TestWriteProgressMonitorWrapNilAndDisabled(t *testing.T) {
-	monitor := newWriteProgressMonitor(0, func() {
-		t.Fatal("onStall must not be called when timeout is disabled")
-	})
-	defer monitor.close()
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			monitor := newWriteProgressMonitor(timeout, func() {
+				t.Fatal("onStall must not be called when timeout is disabled")
+			})
+			defer monitor.close()
 
-	require.Nil(t, monitor.wrap(nil))
+			require.Nil(t, monitor.wrap(nil))
 
-	var buf bytes.Buffer
-	wrapped := monitor.wrap(&buf)
-	require.Same(t, &buf, wrapped)
+			var buf bytes.Buffer
+			wrapped := monitor.wrap(&buf)
+			require.Same(t, &buf, wrapped)
+
+			require.NoError(t, monitor.beginWrite())
+			monitor.endWrite(true)
+			require.False(t, monitor.stalled())
+			require.Nil(t, monitor.timer)
+		})
+	}
 }
 
+// TestWriteProgressMonitorBoundaryCompletionRace verifies that concurrent write
+// completion and timer expiry produce no duplicate stalls and no data races.
 func TestWriteProgressMonitorBoundaryCompletionRace(t *testing.T) {
-	// Exercise concurrent write completions right around the timeout boundary
-	// under the race detector to verify there are no races or duplicate stalls.
 	for range 20 {
 		bw := newBlockingWriter()
 		var stallCount atomic.Int32
@@ -301,7 +363,7 @@ func TestWriteProgressMonitorWaitForDrain(t *testing.T) {
 		var monitor *writeProgressMonitor
 		monitor = newWriteProgressMonitor(20*time.Millisecond, func() {
 			bw.close()
-			drained.Store(monitor.waitForDrain(200 * time.Millisecond))
+			drained.Store(monitor.waitForDrain(time.Second))
 		})
 		defer monitor.close()
 

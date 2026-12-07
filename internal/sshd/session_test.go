@@ -30,9 +30,26 @@ import (
 
 const discoverCmd = "discover"
 
+type trackingCloser struct {
+	closed    atomic.Bool
+	closeOnce sync.Once
+	onClose   func()
+}
+
+func (c *trackingCloser) Close() error {
+	c.closed.Store(true)
+	c.closeOnce.Do(func() {
+		if c.onClose != nil {
+			c.onClose()
+		}
+	})
+	return nil
+}
+
 type fakeChannel struct {
+	trackingCloser
 	stdErr             io.ReadWriter
-	stdOut             io.ReadWriter
+	stdOut             io.Writer
 	sentRequestName    string
 	sentRequestPayload []byte
 }
@@ -43,10 +60,6 @@ func (f *fakeChannel) Read(_ []byte) (int, error) {
 
 func (f *fakeChannel) Write(data []byte) (int, error) {
 	return f.stdOut.Write(data)
-}
-
-func (f *fakeChannel) Close() error {
-	return nil
 }
 
 func (f *fakeChannel) CloseWrite() error {
@@ -276,74 +289,45 @@ func (c *stubCommand) Execute(ctx context.Context) (context.Context, error) {
 	return c.fn(ctx)
 }
 
-type trackingCloser struct {
-	closed    atomic.Bool
-	closeOnce sync.Once
-	onClose   func()
-}
-
-func (c *trackingCloser) Close() error {
-	c.closed.Store(true)
-	c.closeOnce.Do(func() {
-		if c.onClose != nil {
-			c.onClose()
-		}
-	})
-	return nil
-}
-
-type blockingChannel struct {
-	out    io.Writer
-	errOut io.ReadWriter
-	closed atomic.Bool
-
-	mu                 sync.Mutex
-	sentRequestName    string
-	sentRequestPayload []byte
-	onClose            func()
-	closeOnce          sync.Once
-}
-
-func (c *blockingChannel) Read(_ []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func (c *blockingChannel) Write(data []byte) (int, error) {
-	return c.out.Write(data)
-}
-
-func (c *blockingChannel) Close() error {
-	c.closed.Store(true)
-	c.closeOnce.Do(func() {
-		if c.onClose != nil {
-			c.onClose()
-		}
-	})
-	return nil
-}
-
-func (c *blockingChannel) CloseWrite() error {
-	return nil
-}
-
-func (c *blockingChannel) SendRequest(name string, _ bool, payload []byte) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sentRequestName = name
-	c.sentRequestPayload = payload
-	return true, nil
-}
-
-func (c *blockingChannel) Stderr() io.ReadWriter {
-	return c.errOut
-}
-
 type blockingReadWriter struct {
 	*blockingWriter
 }
 
 func (b *blockingReadWriter) Read(_ []byte) (int, error) {
 	return 0, io.EOF
+}
+
+func newWriteProgressTestSession(
+	timeout time.Duration,
+	ch *fakeChannel,
+	conn *trackingCloser,
+	fn func(context.Context, *readwriter.ReadWriter) (context.Context, error),
+) *session {
+	return &session{
+		cfg: &config.Config{
+			Server: config.ServerConfig{
+				WriteProgressTimeout: config.YamlDuration(timeout),
+			},
+		},
+		channel: ch,
+		conn:    conn,
+		started: time.Now(),
+		commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
+			return &stubCommand{
+				fn: func(ctx context.Context) (context.Context, error) {
+					return fn(ctx, rw)
+				},
+			}, nil
+		},
+	}
+}
+
+func requireNoStall(t *testing.T, ch *fakeChannel, conn *trackingCloser, initialStalls float64) {
+	t.Helper()
+
+	require.False(t, conn.closed.Load())
+	require.False(t, ch.closed.Load())
+	require.InDelta(t, initialStalls, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
 }
 
 func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
@@ -392,43 +376,28 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 				errRW = &blockingReadWriter{blockingWriter: bw}
 			}
 
-			var chOnClose func()
+			ch := &fakeChannel{stdOut: outW, stdErr: errRW}
 			if tc.channelCloseUnblocks {
-				chOnClose = bw.close
-			}
-			ch := &blockingChannel{
-				out:     outW,
-				errOut:  errRW,
-				onClose: chOnClose,
+				ch.onClose = bw.close
 			}
 
 			var cmdCtxCanceled atomic.Bool
-			s := &session{
-				cfg: &config.Config{
-					Server: config.ServerConfig{
-						WriteProgressTimeout: config.YamlDuration(30 * time.Millisecond),
-					},
-				},
-				channel:                  ch,
-				conn:                     connCloser,
-				started:                  time.Now(),
-				writeStallConnCloseGrace: 20 * time.Millisecond,
-				commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
-					return &stubCommand{
-						fn: func(ctx context.Context) (context.Context, error) {
-							target := rw.Out
-							if tc.blockStderr {
-								target = rw.ErrOut
-							}
-							_, writeErr := target.Write([]byte("blocked output"))
-							cmdCtxCanceled.Store(ctx.Err() != nil)
-							if tc.ignoreWriteError {
-								return ctx, nil
-							}
-							return ctx, writeErr
-						},
-					}, nil
-				},
+			s := newWriteProgressTestSession(30*time.Millisecond, ch, connCloser, func(ctx context.Context, rw *readwriter.ReadWriter) (context.Context, error) {
+				target := rw.Out
+				if tc.blockStderr {
+					target = rw.ErrOut
+				}
+				_, writeErr := target.Write([]byte("blocked output"))
+				cmdCtxCanceled.Store(ctx.Err() != nil)
+				if tc.ignoreWriteError {
+					return ctx, nil
+				}
+				return ctx, writeErr
+			})
+			if tc.expectConnClosed {
+				s.writeStallConnCloseGrace = 20 * time.Millisecond
+			} else {
+				s.writeStallConnCloseGrace = time.Second
 			}
 
 			logBuf := &syncBuffer{}
@@ -443,7 +412,7 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 			require.Equal(t, tc.expectConnClosed, connCloser.closed.Load(), "unexpected underlying SSH connection close state")
 			require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
 
-			entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: handleShell: write progress timeout exceeded, terminating session")
+			entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: onWriteStall: write progress timeout exceeded, terminating session")
 			require.Equal(t, "WARN", entry["level"])
 			require.Equal(t, writeStallErrorType, entry[fields.ErrorType])
 			require.Equal(t, "*sshd.stubCommand", entry["command"])
@@ -467,93 +436,54 @@ func requireNoJSONLogWithMessage(t *testing.T, output []byte, msg string) {
 	}
 }
 
-func TestHandleShellWriteProgressActiveWritesDoNotStall(t *testing.T) {
-	initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
-
-	pw := &pacedWriter{delay: 15 * time.Millisecond}
-	connCloser := &trackingCloser{}
-	ch := &blockingChannel{
-		out:    pw,
-		errOut: &bytes.Buffer{},
-	}
-
-	const writes = 10
-	chunk := []byte("streaming-chunk\n")
-
-	s := &session{
-		cfg: &config.Config{
-			Server: config.ServerConfig{
-				WriteProgressTimeout: config.YamlDuration(60 * time.Millisecond),
-			},
-		},
-		channel: ch,
-		conn:    connCloser,
-		started: time.Now(),
-		commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
-			return &stubCommand{
-				fn: func(ctx context.Context) (context.Context, error) {
-					for range writes {
-						if _, err := rw.Out.Write(chunk); err != nil {
-							return ctx, err
-						}
-					}
-					return ctx, nil
-				},
-			}, nil
-		},
-	}
-
-	ctxWithLogData, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
-
-	require.NoError(t, err)
-	require.Equal(t, uint32(0), exitCode)
-	require.False(t, connCloser.closed.Load())
-	require.False(t, ch.closed.Load())
-	require.InDelta(t, initialStalls, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
-	require.Equal(t, int64(writes*len(chunk)), extractLogDataFromContext(ctxWithLogData).WrittenBytes)
-}
-
 func TestHandleShellWriteProgressNormalExitAndExternalCancelDoNotStall(t *testing.T) {
 	t.Run("normal fast exit", func(t *testing.T) {
 		initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
 		var out bytes.Buffer
 		connCloser := &trackingCloser{}
-		ch := &blockingChannel{out: &out, errOut: &bytes.Buffer{}}
+		ch := &fakeChannel{stdOut: &out, stdErr: &bytes.Buffer{}}
 
-		s := &session{
-			cfg: &config.Config{
-				Server: config.ServerConfig{
-					WriteProgressTimeout: config.YamlDuration(50 * time.Millisecond),
-				},
-			},
-			channel: ch,
-			conn:    connCloser,
-			started: time.Now(),
-			commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
-				return &stubCommand{
-					fn: func(ctx context.Context) (context.Context, error) {
-						_, err := rw.Out.Write([]byte("ok"))
-						return ctx, err
-					},
-				}, nil
-			},
-		}
+		s := newWriteProgressTestSession(time.Second, ch, connCloser, func(ctx context.Context, rw *readwriter.ReadWriter) (context.Context, error) {
+			_, err := rw.Out.Write([]byte("ok"))
+			return ctx, err
+		})
 
-		_, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
+		ctxWithLogData, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
 
 		require.NoError(t, err)
 		require.Equal(t, uint32(0), exitCode)
 		require.Equal(t, "ok", out.String())
-		require.False(t, connCloser.closed.Load())
-		require.False(t, ch.closed.Load())
-		require.InDelta(t, initialStalls, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
+		require.Equal(t, int64(len("ok")), extractLogDataFromContext(ctxWithLogData).WrittenBytes)
+		requireNoStall(t, ch, connCloser, initialStalls)
+	})
+
+	t.Run("command error writes to stderr without stalling", func(t *testing.T) {
+		initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
+		var stdErr bytes.Buffer
+		connCloser := &trackingCloser{}
+		ch := &fakeChannel{stdOut: &bytes.Buffer{}, stdErr: &stdErr}
+		cmdErr := errors.New("command failed")
+
+		s := newWriteProgressTestSession(time.Second, ch, connCloser, func(ctx context.Context, _ *readwriter.ReadWriter) (context.Context, error) {
+			return ctx, cmdErr
+		})
+
+		_, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
+
+		require.Equal(t, uint32(1), exitCode)
+		require.ErrorIs(t, err, cmdErr)
+		require.NotErrorIs(t, err, errWriteStall)
+		formattedErr := &bytes.Buffer{}
+		console.DisplayWarningMessage("ERROR: command failed\n", formattedErr)
+		require.Equal(t, formattedErr.String(), stdErr.String())
+		requireNoStall(t, ch, connCloser, initialStalls)
 	})
 
 	t.Run("external context cancel before timeout", func(t *testing.T) {
 		initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
 		bw := newBlockingWriter()
 		connCloser := &trackingCloser{}
-		ch := &blockingChannel{out: bw, errOut: &bytes.Buffer{}}
+		ch := &fakeChannel{stdOut: bw, stdErr: &bytes.Buffer{}}
 
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
@@ -562,66 +492,42 @@ func TestHandleShellWriteProgressNormalExitAndExternalCancelDoNotStall(t *testin
 			bw.close()
 		}()
 
-		s := &session{
-			cfg: &config.Config{
-				Server: config.ServerConfig{
-					WriteProgressTimeout: config.YamlDuration(200 * time.Millisecond),
-				},
-			},
-			channel: ch,
-			conn:    connCloser,
-			started: time.Now(),
-			commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
-				return &stubCommand{
-					fn: func(cmdCtx context.Context) (context.Context, error) {
-						_, _ = rw.Out.Write([]byte("interrupted"))
-						return cmdCtx, cmdCtx.Err()
-					},
-				}, nil
-			},
-		}
+		s := newWriteProgressTestSession(time.Second, ch, connCloser, func(cmdCtx context.Context, rw *readwriter.ReadWriter) (context.Context, error) {
+			_, _ = rw.Out.Write([]byte("interrupted"))
+			return cmdCtx, cmdCtx.Err()
+		})
 
 		_, exitCode, err := s.handleShell(ctx, &ssh.Request{})
 
 		require.Equal(t, uint32(1), exitCode)
 		require.ErrorIs(t, err, context.Canceled)
 		require.NotErrorIs(t, err, errWriteStall)
-		require.False(t, connCloser.closed.Load())
-		require.False(t, ch.closed.Load())
-		require.InDelta(t, initialStalls, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
+		requireNoStall(t, ch, connCloser, initialStalls)
 	})
 
-	t.Run("timeout disabled when set to zero", func(t *testing.T) {
-		initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
-		pw := &pacedWriter{delay: 40 * time.Millisecond}
-		connCloser := &trackingCloser{}
-		ch := &blockingChannel{out: pw, errOut: &bytes.Buffer{}}
+	for _, tc := range []struct {
+		desc    string
+		timeout time.Duration
+	}{
+		{desc: "timeout disabled when set to zero", timeout: 0},
+		{desc: "timeout disabled when negative", timeout: -time.Second},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
+			pw := &pacedWriter{delay: 40 * time.Millisecond}
+			connCloser := &trackingCloser{}
+			ch := &fakeChannel{stdOut: pw, stdErr: &bytes.Buffer{}}
 
-		s := &session{
-			cfg: &config.Config{
-				Server: config.ServerConfig{
-					WriteProgressTimeout: 0,
-				},
-			},
-			channel: ch,
-			conn:    connCloser,
-			started: time.Now(),
-			commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
-				return &stubCommand{
-					fn: func(ctx context.Context) (context.Context, error) {
-						_, err := rw.Out.Write([]byte("slow-but-disabled"))
-						return ctx, err
-					},
-				}, nil
-			},
-		}
+			s := newWriteProgressTestSession(tc.timeout, ch, connCloser, func(ctx context.Context, rw *readwriter.ReadWriter) (context.Context, error) {
+				_, err := rw.Out.Write([]byte("slow-but-disabled"))
+				return ctx, err
+			})
 
-		_, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
+			_, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
 
-		require.NoError(t, err)
-		require.Equal(t, uint32(0), exitCode)
-		require.False(t, connCloser.closed.Load())
-		require.False(t, ch.closed.Load())
-		require.InDelta(t, initialStalls, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
-	})
+			require.NoError(t, err)
+			require.Equal(t, uint32(0), exitCode)
+			requireNoStall(t, ch, connCloser, initialStalls)
+		})
+	}
 }

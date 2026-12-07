@@ -261,7 +261,7 @@ func (s *session) onWriteStall(
 	monitor *writeProgressMonitor,
 ) {
 	metrics.SshdWriteStallSessionsTotal.Inc()
-	log.FromContext(ctx).WarnContext(ctx, "session: handleShell: write progress timeout exceeded, terminating session",
+	log.FromContext(ctx).WarnContext(ctx, "session: onWriteStall: write progress timeout exceeded, terminating session",
 		slog.String("command", cmdName),
 		slog.String(fields.ErrorType, writeStallErrorType),
 		slog.Float64("write_progress_timeout_s", timeout.Seconds()),
@@ -298,6 +298,7 @@ func (s *session) finalizeCommand(
 			s.writeToStderr(ctx, errOut, "ERROR: %v\n", grpcStatus.Message())
 		}
 
+		// Reachable if writing the ERROR: message to stderr stalls on its own.
 		if monitor != nil && monitor.stalled() {
 			return ctxWithLogData, 1, wrapWriteStallError(err)
 		}

@@ -1,4 +1,3 @@
-// Package sshd provides write-progress timeout tracking for SSH session channels.
 package sshd
 
 import (

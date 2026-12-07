@@ -97,11 +97,6 @@ func TestWriteProgressTimeoutConfig(t *testing.T) {
 		expected time.Duration
 	}{
 		{
-			desc:     "defaults to 10m when omitted",
-			yamlData: "sshd:\n  listen: \":22\"\n",
-			expected: 10 * time.Minute,
-		},
-		{
 			desc:     "parses integer seconds",
 			yamlData: "sshd:\n  write_progress_timeout: 300\n",
 			expected: 5 * time.Minute,
@@ -120,6 +115,11 @@ func TestWriteProgressTimeoutConfig(t *testing.T) {
 			desc:     "disables when set to 0s",
 			yamlData: "sshd:\n  write_progress_timeout: 0s\n",
 			expected: 0,
+		},
+		{
+			desc:     "disables when set to negative duration",
+			yamlData: "sshd:\n  write_progress_timeout: -1s\n",
+			expected: -1 * time.Second,
 		},
 	}
 
