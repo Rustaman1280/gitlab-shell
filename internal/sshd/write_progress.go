@@ -10,9 +10,15 @@ import (
 )
 
 const (
-	// writeStallOutcome is the structured log outcome emitted when a session is
-	// terminated because writes to its SSH channel stopped making progress.
-	writeStallOutcome = "write_stall"
+	// writeStallErrorType is the LabKit error_type value emitted when a session
+	// is terminated because writes to its SSH channel stopped making progress.
+	writeStallErrorType = "write_stall"
+
+	// defaultWriteStallConnCloseGrace is how long onWriteStall waits after
+	// closing the stalled SSH channel before falling back to closing the
+	// underlying SSH connection. Closing the channel first lets multiplexed
+	// sibling sessions survive when the client responds to channel close.
+	defaultWriteStallConnCloseGrace = 2 * time.Second
 
 	// maxWriteChunkSize bounds each underlying Write call to the standard 32 KiB
 	// SSH channel packet payload size so a single large Write that is steadily
@@ -31,14 +37,16 @@ type writeProgressMonitor struct {
 	timeout time.Duration
 	onStall func()
 
-	mu           sync.Mutex
-	active       int
-	stallStart   time.Time
-	timer        *time.Timer
-	timerRunning bool
-	closed       bool
-	stalledFlag  bool
-	fireDone     chan struct{}
+	mu            sync.Mutex
+	active        int
+	stallStart    time.Time
+	timer         *time.Timer
+	timerRunning  bool
+	closed        bool
+	stalledFlag   bool
+	drained       chan struct{}
+	drainedClosed bool
+	fireDone      chan struct{}
 }
 
 func newWriteProgressMonitor(timeout time.Duration, onStall func()) *writeProgressMonitor {
@@ -64,6 +72,33 @@ func (m *writeProgressMonitor) stalled() bool {
 	defer m.mu.Unlock()
 
 	return m.stalledFlag
+}
+
+// waitForDrain waits up to grace for all in-flight writes observed when the
+// stall fired to return. It returns true once no writes remain active, or
+// false if a write is still blocked when grace elapses.
+func (m *writeProgressMonitor) waitForDrain(grace time.Duration) bool {
+	m.mu.Lock()
+	drained := m.drained
+	isDrained := m.active == 0
+	m.mu.Unlock()
+
+	if isDrained || drained == nil {
+		return true
+	}
+	if grace <= 0 {
+		return false
+	}
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-drained:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 func (m *writeProgressMonitor) close() {
@@ -118,6 +153,11 @@ func (m *writeProgressMonitor) endWrite(madeProgress bool) {
 		m.active--
 	}
 
+	if m.stalledFlag && m.active == 0 && m.drained != nil && !m.drainedClosed {
+		m.drainedClosed = true
+		close(m.drained)
+	}
+
 	if m.closed || m.stalledFlag {
 		return
 	}
@@ -149,6 +189,7 @@ func (m *writeProgressMonitor) onTimeout() {
 
 	m.stalledFlag = true
 	m.timerRunning = false
+	m.drained = make(chan struct{})
 	fireDone := make(chan struct{})
 	m.fireDone = fireDone
 	m.mu.Unlock()

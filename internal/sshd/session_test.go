@@ -24,6 +24,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/console"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/metrics"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/sshenv"
+	"gitlab.com/gitlab-org/labkit/v2/fields"
 	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
@@ -347,20 +348,33 @@ func (b *blockingReadWriter) Read(_ []byte) (int, error) {
 
 func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 	testCases := []struct {
-		desc             string
-		blockStderr      bool
-		ignoreWriteError bool
+		desc                 string
+		blockStderr          bool
+		ignoreWriteError     bool
+		channelCloseUnblocks bool
+		expectConnClosed     bool
 	}{
 		{
-			desc: "stdout write stalls",
+			desc:                 "stdout write stalls and channel close preserves connection",
+			channelCloseUnblocks: true,
+			expectConnClosed:     false,
 		},
 		{
-			desc:        "stderr write stalls",
-			blockStderr: true,
+			desc:                 "stderr write stalls and channel close preserves connection",
+			blockStderr:          true,
+			channelCloseUnblocks: true,
+			expectConnClosed:     false,
 		},
 		{
-			desc:             "command ignores write error after stall",
-			ignoreWriteError: true,
+			desc:                 "command ignores write error after stall",
+			ignoreWriteError:     true,
+			channelCloseUnblocks: true,
+			expectConnClosed:     false,
+		},
+		{
+			desc:                 "blocked write ignores channel close and falls back to closing connection",
+			channelCloseUnblocks: false,
+			expectConnClosed:     true,
 		},
 	}
 
@@ -378,10 +392,14 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 				errRW = &blockingReadWriter{blockingWriter: bw}
 			}
 
+			var chOnClose func()
+			if tc.channelCloseUnblocks {
+				chOnClose = bw.close
+			}
 			ch := &blockingChannel{
 				out:     outW,
 				errOut:  errRW,
-				onClose: bw.close,
+				onClose: chOnClose,
 			}
 
 			var cmdCtxCanceled atomic.Bool
@@ -391,9 +409,10 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 						WriteProgressTimeout: config.YamlDuration(30 * time.Millisecond),
 					},
 				},
-				channel: ch,
-				conn:    connCloser,
-				started: time.Now(),
+				channel:                  ch,
+				conn:                     connCloser,
+				started:                  time.Now(),
+				writeStallConnCloseGrace: 20 * time.Millisecond,
 				commandFactory: func(_ sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
 					return &stubCommand{
 						fn: func(ctx context.Context) (context.Context, error) {
@@ -420,13 +439,13 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 			require.Equal(t, uint32(1), exitCode)
 			require.ErrorIs(t, err, errWriteStall)
 			require.True(t, cmdCtxCanceled.Load(), "command context should be canceled on write stall")
-			require.True(t, connCloser.closed.Load(), "underlying SSH connection should be closed on write stall")
 			require.True(t, ch.closed.Load(), "SSH channel should be closed on write stall")
+			require.Equal(t, tc.expectConnClosed, connCloser.closed.Load(), "unexpected underlying SSH connection close state")
 			require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
 
 			entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: handleShell: write progress timeout exceeded, terminating session")
 			require.Equal(t, "WARN", entry["level"])
-			require.Equal(t, writeStallOutcome, entry["outcome"])
+			require.Equal(t, writeStallErrorType, entry[fields.ErrorType])
 			require.Equal(t, "*sshd.stubCommand", entry["command"])
 			require.InDelta(t, 0.03, entry["write_progress_timeout_s"], 0.0001)
 

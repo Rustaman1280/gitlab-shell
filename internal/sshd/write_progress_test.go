@@ -292,3 +292,40 @@ func TestWriteProgressMonitorBoundaryCompletionRace(t *testing.T) {
 		require.LessOrEqual(t, stallCount.Load(), int32(1))
 	}
 }
+
+func TestWriteProgressMonitorWaitForDrain(t *testing.T) {
+	t.Run("returns true when write unblocks within grace", func(t *testing.T) {
+		bw := newBlockingWriter()
+		var drained atomic.Bool
+
+		var monitor *writeProgressMonitor
+		monitor = newWriteProgressMonitor(20*time.Millisecond, func() {
+			bw.close()
+			drained.Store(monitor.waitForDrain(200 * time.Millisecond))
+		})
+		defer monitor.close()
+
+		_, err := monitor.wrap(bw).Write([]byte("unblocks"))
+		require.ErrorIs(t, err, errWriteStall)
+		monitor.close()
+		require.True(t, drained.Load())
+	})
+
+	t.Run("returns false when write stays blocked past grace", func(t *testing.T) {
+		bw := newBlockingWriter()
+		var drained atomic.Bool
+		drained.Store(true)
+
+		var monitor *writeProgressMonitor
+		monitor = newWriteProgressMonitor(20*time.Millisecond, func() {
+			drained.Store(monitor.waitForDrain(20 * time.Millisecond))
+			bw.close()
+		})
+		defer monitor.close()
+
+		_, err := monitor.wrap(bw).Write([]byte("stays-blocked"))
+		require.ErrorIs(t, err, errWriteStall)
+		monitor.close()
+		require.False(t, drained.Load())
+	})
+}

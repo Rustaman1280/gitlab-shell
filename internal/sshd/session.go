@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gitlab.com/gitlab-org/labkit/v2/fields"
 	"gitlab.com/gitlab-org/labkit/v2/log"
 	"golang.org/x/crypto/ssh"
 	grpccodes "google.golang.org/grpc/codes"
@@ -46,6 +47,9 @@ type session struct {
 
 	// commandFactory overrides command construction in tests.
 	commandFactory func(sshenv.Env, *readwriter.ReadWriter) (command.Command, error)
+
+	// writeStallConnCloseGrace overrides defaultWriteStallConnCloseGrace in tests.
+	writeStallConnCloseGrace time.Duration
 }
 
 type execRequest struct {
@@ -232,28 +236,46 @@ func (s *session) wrapOutputWriters(
 	}
 
 	timeout := time.Duration(s.cfg.Server.WriteProgressTimeout)
-	monitor := newWriteProgressMonitor(timeout, func() {
+	var monitor *writeProgressMonitor
+	monitor = newWriteProgressMonitor(timeout, func() {
 		name, _ := cmdName.Load().(string)
-		s.onWriteStall(ctx, name, timeout, cmdCancel)
+		s.onWriteStall(ctx, name, timeout, cmdCancel, monitor)
 	})
 
 	return monitor.wrap(out), monitor.wrap(errOut), monitor
 }
 
-func (s *session) onWriteStall(ctx context.Context, cmdName string, timeout time.Duration, cmdCancel context.CancelFunc) {
+func (s *session) connCloseGrace() time.Duration {
+	if s.writeStallConnCloseGrace > 0 {
+		return s.writeStallConnCloseGrace
+	}
+
+	return defaultWriteStallConnCloseGrace
+}
+
+func (s *session) onWriteStall(
+	ctx context.Context,
+	cmdName string,
+	timeout time.Duration,
+	cmdCancel context.CancelFunc,
+	monitor *writeProgressMonitor,
+) {
 	metrics.SshdWriteStallSessionsTotal.Inc()
 	log.FromContext(ctx).WarnContext(ctx, "session: handleShell: write progress timeout exceeded, terminating session",
 		slog.String("command", cmdName),
-		slog.String("outcome", writeStallOutcome),
+		slog.String(fields.ErrorType, writeStallErrorType),
 		slog.Float64("write_progress_timeout_s", timeout.Seconds()),
 	)
 
 	cmdCancel()
-	if s.conn != nil {
-		_ = s.conn.Close()
-	}
 	if s.channel != nil {
 		_ = s.channel.Close()
+		if s.conn != nil && monitor != nil && monitor.waitForDrain(s.connCloseGrace()) {
+			return
+		}
+	}
+	if s.conn != nil {
+		_ = s.conn.Close()
 	}
 }
 
