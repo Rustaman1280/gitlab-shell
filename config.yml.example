@@ -113,7 +113,8 @@ sshd:
   # Certificates signed by these CAs will be trusted for authentication.
   # The certificate's KeyId must contain the GitLab username.
   # This is the gitlab-sshd equivalent of OpenSSH's TrustedUserCAKeys directive.
-  # Example: ssh-keygen -s /path/to/ca -I <gitlab-username> -V +1d user-key.pub
+  # The principal given with -n must match the SSH user set in `user` above.
+  # Example: ssh-keygen -s /path/to/ca -I <gitlab-username> -n <ssh-user> -V +1d user-key.pub
   # trusted_user_ca_keys:
   #   - /etc/gitlab/ssh_user_ca.pub
   # GSSAPI-related settings
