@@ -130,7 +130,7 @@ func pktLineSplitter(data []byte, atEOF bool) (advance int, token []byte, err er
 		return 0, nil, fmt.Errorf("pktLineSplitter: decode length: %v", err)
 	}
 
-	pktLength := int(pktLength64)
+	pktLength := int(pktLength64) // #nosec G115 -- pktLength64 is four hex digits, so it is at most 0xffff.
 
 	if pktLength < 4 {
 		// Special case: magic empty packet 0000, 0001, 0002 or 0003.
