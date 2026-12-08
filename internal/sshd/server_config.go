@@ -314,6 +314,10 @@ var supportedCriticalOptions = []string{"source-address"}
 //
 // The checks below are mostly copied from upstream CheckCert:
 // https://github.com/golang/crypto/blob/v0.60.0/ssh/certs.go#L423-L468
+// TestCheckCertTracksUpstream fails when that code changes, and
+// TestCheckCertMatchesUpstream compares the results of both. This copy can go
+// once upstream lets callers replace the principal check:
+// https://github.com/golang/go/issues/83885
 func checkCert(user string, cert *ssh.Certificate, now time.Time) error {
 	if len(cert.ValidPrincipals) > 0 {
 		checker := &ssh.CertChecker{
@@ -361,6 +365,9 @@ func certBytesForSigning(cert *ssh.Certificate) []byte {
 	return out[:len(out)-4]
 }
 
+// handleUserCertificate does the checks in x/crypto's CertChecker.Authenticate:
+// the certificate type, the CA, and checkCert with source-address allowed.
+// TestCheckCertTracksUpstream fails when Authenticate changes upstream.
 func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAddr string, cert *ssh.Certificate) (*ssh.Permissions, error) {
 	caFingerprint := ssh.FingerprintSHA256(cert.SignatureKey)
 
