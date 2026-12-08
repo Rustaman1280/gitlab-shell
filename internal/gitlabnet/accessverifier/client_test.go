@@ -126,6 +126,23 @@ func TestRetryConfigNestedUnderGitaly(t *testing.T) {
 	)
 }
 
+func TestCallMetadataNestedUnderGitaly(t *testing.T) {
+	testRoot := testhelper.PrepareTestRootDir(t)
+	client := setup(t, nil, map[string]testResponse{
+		"1": {body: responseBody(t, testRoot, "allowed_with_call_metadata.json"), status: http.StatusOK},
+	})
+
+	result, err := client.Verify(context.Background(), &commandargs.Shell{GitlabKeyID: "1"}, uploadPackAction, repo)
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{
+		"gitlab-egress-root-namespace-id": "42",
+		"gitlab-egress-limit-bytes":       "10737418240",
+		"gitlab-egress-mode":              "hard",
+		"gitlab-egress-period":            "2026-12",
+	}, result.Gitaly.CallMetadata)
+}
+
 func TestGeoPushGetCustomAction(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 	client := setup(t, map[string]testResponse{

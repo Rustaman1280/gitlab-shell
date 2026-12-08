@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -112,6 +113,21 @@ func TestGitalyLimitErr(t *testing.T) {
 	require.Equal(t, err, grpcstatus.Error(grpccodes.Unavailable, "GitLab is currently unable to handle this request due to load."))
 }
 
+var egressCallMetadata = map[string]string{
+	"gitlab-egress-root-namespace-id": "42",
+	"gitlab-egress-limit-bytes":       "10737418240",
+	"gitlab-egress-mode":              "hard",
+	"gitlab-egress-period":            "2026-12",
+}
+
+// withKeys is a copy of base with extra's keys added.
+func withKeys(base, extra map[string]string) map[string]string {
+	m := maps.Clone(base)
+	maps.Copy(m, extra)
+
+	return m
+}
+
 func TestRunGitalyCommandMetadata(t *testing.T) {
 	tests := []struct {
 		name string
@@ -138,6 +154,26 @@ func TestRunGitalyCommandMetadata(t *testing.T) {
 				"gitaly-feature-cache_invalidator":        featureEnabled,
 				"gitaly-feature-inforef_uploadpack_cache": "false",
 			},
+		},
+		{
+			name: "egress_call_metadata",
+			gc: NewGitalyCommand(
+				newConfig(),
+				string(commandargs.UploadPack),
+				&accessverifier.Response{
+					Gitaly: accessverifier.Gitaly{
+						Address: testListenAddr,
+						// A feature flag can't smuggle in an egress key.
+						Features: map[string]string{"gitlab-egress-mode": "off"},
+						CallMetadata: withKeys(egressCallMetadata, map[string]string{
+							// Call metadata can't carry anything but egress keys.
+							"user_id":              "user-1",
+							"gitaly-feature-other": featureEnabled,
+						}),
+					},
+				},
+			),
+			want: egressCallMetadata,
 		},
 	}
 
