@@ -38,6 +38,8 @@ import (
 const (
 	user              = "git"
 	disallowedProxyIP = "192.168.1.1"
+	testRootDir       = "/tmp"
+	testListenAddr    = "127.0.0.1:0"
 )
 
 var (
@@ -83,7 +85,7 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		KeyId:       "cert-user",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 	certSigner, err := ssh.NewCertSigner(cert, clientSigner)
 	require.NoError(t, err)
 
@@ -95,7 +97,7 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		KeyId:       "cert-user@example.com",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, groupCert.SignCert(rand.Reader, groupCASigner))
+	testhelper.SignCert(t, groupCert, groupCASigner)
 	groupCertSigner, err := ssh.NewCertSigner(groupCert, clientSigner)
 	require.NoError(t, err)
 
@@ -130,8 +132,8 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		},
 	}
 
-	cfg := &config.Config{GitlabURL: testserver.StartSocketHTTPServer(t, requests), RootDir: "/tmp", User: user}
-	cfg.Server.Listen = "127.0.0.1:0"
+	cfg := &config.Config{GitlabURL: testserver.StartSocketHTTPServer(t, requests), RootDir: testRootDir, User: user}
+	cfg.Server.Listen = testListenAddr
 	cfg.Server.ConcurrentSessionsLimit = 1
 	cfg.Server.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
 	cfg.Server.TrustedUserCAKeys = []string{caFile}
@@ -217,7 +219,7 @@ func TestRateLimitedCertificateSendsBanner(t *testing.T) {
 		KeyId:       "rate-limited",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 	certSigner, err := ssh.NewCertSigner(cert, clientSigner)
 	require.NoError(t, err)
 
@@ -1012,9 +1014,9 @@ func setupServerWithContext(ctx context.Context, t *testing.T, cfg *config.Confi
 
 	// All things that don't need to be configurable in tests yet
 	cfg.GitlabURL = url
-	cfg.RootDir = "/tmp"
+	cfg.RootDir = testRootDir
 	cfg.User = user
-	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Server.Listen = testListenAddr
 	if cfg.Server.ConcurrentSessionsLimit == 0 {
 		cfg.Server.ConcurrentSessionsLimit = 1
 	}

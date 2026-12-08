@@ -2,7 +2,7 @@ package sshd
 
 import (
 	"context"
-	"crypto/dsa" //nolint:staticcheck // SA1019: Intentionally using deprecated DSA for testing rejection
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -613,19 +613,15 @@ func rsaPublicKey(t *testing.T) ssh.PublicKey {
 	return publicKey
 }
 
+// dsaKey stands in for a DSA key. x/crypto no longer parses ssh-dss keys, so
+// only the key type matters for the rejection check.
+type dsaKey struct{ ssh.PublicKey }
+
 //nolint:staticcheck // SA1019: Intentionally using deprecated DSA for testing rejection
+func (dsaKey) Type() string { return ssh.KeyAlgoDSA }
+
 func dsaPublicKey(t *testing.T) ssh.PublicKey {
-	privateKey := new(dsa.PrivateKey)
-	params := new(dsa.Parameters)
-	require.NoError(t, dsa.GenerateParameters(params, rand.Reader, dsa.L1024N160))
-
-	privateKey.PublicKey.Parameters = *params
-	require.NoError(t, dsa.GenerateKey(privateKey, rand.Reader))
-
-	publicKey, err := ssh.NewPublicKey(&privateKey.PublicKey)
-	require.NoError(t, err)
-
-	return publicKey
+	return dsaKey{rsaPublicKey(t)}
 }
 
 func createCAKeyPair(t *testing.T) (ssh.Signer, ssh.PublicKey) {
@@ -661,7 +657,7 @@ func userCertSignedByCAWithOptions(t *testing.T, caSigner ssh.Signer, certType u
 			CriticalOptions: criticalOptions,
 		},
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 
 	return cert
 }
@@ -1279,6 +1275,98 @@ func TestPublicKeyCallback_ForwardsClientAddressOnCertificateRejection(t *testin
 			require.Nil(t, perms)
 
 			require.Equal(t, tc.expectedIP, checkIP.Load())
+		})
+	}
+}
+
+func TestCheckCert(t *testing.T) {
+	now := time.Now()
+	rsaCA, _ := createCAKeyPair(t)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	edCA, err := ssh.NewSignerFromKey(edKey)
+	require.NoError(t, err)
+
+	newCert := func(ca ssh.Signer, modify func(*ssh.Certificate)) *ssh.Certificate {
+		cert := &ssh.Certificate{
+			CertType:    ssh.UserCert,
+			Key:         rsaPublicKey(t),
+			KeyId:       "user@example.com",
+			ValidAfter:  uint64(now.Add(-time.Hour).Unix()),
+			ValidBefore: uint64(now.Add(time.Hour).Unix()),
+		}
+		if modify != nil {
+			modify(cert)
+		}
+		testhelper.SignCert(t, cert, ca)
+		return cert
+	}
+
+	testCases := []struct {
+		desc        string
+		cert        *ssh.Certificate
+		expectedErr string
+	}{
+		{
+			desc: "no principals",
+			cert: newCert(rsaCA, nil),
+		}, {
+			desc: "no principals, ed25519 CA",
+			cert: newCert(edCA, nil),
+		}, {
+			desc: "no principals, no expiry",
+			cert: newCert(rsaCA, func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity }),
+		}, {
+			desc: "no principals, source-address",
+			cert: newCert(rsaCA, func(c *ssh.Certificate) {
+				c.CriticalOptions = map[string]string{sourceAddressExt: "127.0.0.1/32"}
+			}),
+		}, {
+			desc:        "no principals, unsupported critical option",
+			cert:        newCert(rsaCA, func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"force-command": "id"} }),
+			expectedErr: `ssh: unsupported critical option "force-command" in certificate`,
+		}, {
+			desc:        "no principals, expired",
+			cert:        newCert(rsaCA, func(c *ssh.Certificate) { c.ValidBefore = uint64(now.Add(-time.Minute).Unix()) }),
+			expectedErr: "ssh: cert has expired",
+		}, {
+			desc:        "no principals, not yet valid",
+			cert:        newCert(rsaCA, func(c *ssh.Certificate) { c.ValidAfter = uint64(now.Add(time.Minute).Unix()) }),
+			expectedErr: "ssh: cert is not yet valid",
+		}, {
+			desc: "no principals, tampered after signing",
+			cert: func() *ssh.Certificate {
+				cert := newCert(rsaCA, nil)
+				cert.KeyId = "admin@example.com"
+				return cert
+			}(),
+			expectedErr: "ssh: certificate signature does not verify",
+		}, {
+			desc: "principals include user",
+			cert: newCert(rsaCA, func(c *ssh.Certificate) { c.ValidPrincipals = []string{"other", testUser} }),
+		}, {
+			desc:        "principals exclude user",
+			cert:        newCert(rsaCA, func(c *ssh.Certificate) { c.ValidPrincipals = []string{"other"} }),
+			expectedErr: `ssh: principal "user" not in the set of valid principals for given certificate: ["other"]`,
+		}, {
+			desc: "principals, tampered after signing",
+			cert: func() *ssh.Certificate {
+				cert := newCert(rsaCA, func(c *ssh.Certificate) { c.ValidPrincipals = []string{testUser} })
+				cert.KeyId = "admin@example.com"
+				return cert
+			}(),
+			expectedErr: "ssh: certificate signature does not verify",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			err := checkCert(testUser, tc.cert, now)
+			if tc.expectedErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.expectedErr)
+			}
 		})
 	}
 }

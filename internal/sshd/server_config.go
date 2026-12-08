@@ -301,6 +301,66 @@ func grantCertificate(ctx context.Context, cert *ssh.Certificate, params certifi
 	return buildCertPermissions(cert, extensions)
 }
 
+// source-address is enforced later by crypto/ssh's serverAuthenticate from the
+// permissions we propagate, so it must be accepted here. CertChecker.Authenticate
+// adds it implicitly, but we call CheckCert directly, so we list it ourselves.
+var supportedCriticalOptions = []string{"source-address"}
+
+// checkCert validates a user certificate. A certificate with principals goes
+// through CheckCert unchanged. Since x/crypto v0.59.0, CheckCert also rejects a
+// certificate with no principals. gitlab-sshd has always accepted those for any
+// user, and the docs tell users to sign without -n, so we run the same checks
+// ourselves and skip only the principal check.
+//
+// The checks below are mostly copied from upstream CheckCert:
+// https://github.com/golang/crypto/blob/v0.60.0/ssh/certs.go#L423-L468
+func checkCert(user string, cert *ssh.Certificate, now time.Time) error {
+	if len(cert.ValidPrincipals) > 0 {
+		checker := &ssh.CertChecker{
+			SupportedCriticalOptions: supportedCriticalOptions,
+			Clock:                    func() time.Time { return now },
+		}
+		return checker.CheckCert(user, cert)
+	}
+
+	for opt := range cert.CriticalOptions {
+		if !slices.Contains(supportedCriticalOptions, opt) {
+			return fmt.Errorf("ssh: unsupported critical option %q in certificate", opt)
+		}
+	}
+
+	// The int64 conversions mirror CheckCert: values past MaxInt64 turn negative
+	// and are rejected below.
+	unixNow := now.Unix()
+	//nolint:gosec // G115: overflow is checked by after < 0
+	if after := int64(cert.ValidAfter); after < 0 || unixNow < after {
+		return fmt.Errorf("ssh: cert is not yet valid")
+	}
+	//nolint:gosec // G115: overflow is checked by before < 0
+	if before := int64(cert.ValidBefore); cert.ValidBefore != uint64(ssh.CertTimeInfinity) && (unixNow >= before || before < 0) {
+		return fmt.Errorf("ssh: cert has expired")
+	}
+
+	// Unlike CheckCert, this does not waive the FIDO user-presence flag on
+	// the CA signature. A cert without principals fails if its CA is on a
+	// security key created with no-touch-required.
+	if err := cert.SignatureKey.Verify(certBytesForSigning(cert), cert.Signature); err != nil {
+		return fmt.Errorf("ssh: certificate signature does not verify")
+	}
+
+	return nil
+}
+
+// certBytesForSigning mirrors the unexported Certificate.bytesForSigning in
+// x/crypto: the wire format without the trailing signature.
+func certBytesForSigning(cert *ssh.Certificate) []byte {
+	c := *cert
+	c.Signature = nil
+	out := c.Marshal()
+	// Drop the trailing signature length.
+	return out[:len(out)-4]
+}
+
 func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAddr string, cert *ssh.Certificate) (*ssh.Permissions, error) {
 	caFingerprint := ssh.FingerprintSHA256(cert.SignatureKey)
 
@@ -318,14 +378,7 @@ func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAd
 		return nil, fmt.Errorf("handleUserCertificate: cert has type %d", cert.CertType)
 	}
 
-	// source-address is enforced later by crypto/ssh's serverAuthenticate from
-	// the permissions we propagate, so CheckCert must accept it as a supported
-	// critical option. CertChecker.Authenticate adds it implicitly, but we call
-	// CheckCert directly, so we list it ourselves.
-	certChecker := &ssh.CertChecker{
-		SupportedCriticalOptions: []string{"source-address"},
-	}
-	if err := certChecker.CheckCert(user, cert); err != nil {
+	if err := checkCert(user, cert, time.Now()); err != nil {
 		log.FromContext(ctx).WarnContext(ctx, "certificate rejected: validity check failed",
 			log.ErrorMessage(err.Error()))
 		return nil, err
