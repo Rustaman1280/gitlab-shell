@@ -831,7 +831,7 @@ func newCertSigner(t *testing.T, ca ssh.Signer, params certParams) ssh.Signer {
 		ValidBefore: uint64(params.validBefore.Unix()),
 		Permissions: ssh.Permissions{CriticalOptions: params.criticalOptions},
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, ca))
+	testhelper.SignCert(t, cert, ca)
 
 	certSigner, err := ssh.NewCertSigner(cert, keySigner)
 	require.NoError(t, err)
