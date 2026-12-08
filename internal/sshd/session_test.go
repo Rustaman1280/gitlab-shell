@@ -408,7 +408,7 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 			require.Equal(t, uint32(1), exitCode)
 			require.ErrorIs(t, err, errWriteStall)
 			require.True(t, cmdCtxCanceled.Load(), "command context should be canceled on write stall")
-			require.True(t, ch.closed.Load(), "SSH channel should be closed on write stall")
+			require.Eventually(t, ch.closed.Load, time.Second, 5*time.Millisecond, "SSH channel should be closed on write stall")
 			require.Equal(t, tc.expectConnClosed, connCloser.closed.Load(), "unexpected underlying SSH connection close state")
 			require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
 
@@ -420,6 +420,53 @@ func TestHandleShellWriteProgressTimeoutStall(t *testing.T) {
 
 			requireNoJSONLogWithMessage(t, logBuf.Bytes(), "session: handleShell: command executed successfully")
 		})
+	}
+}
+
+func TestHandleShellWriteProgressTimeoutBlockedChannelCloseFallsBackToConn(t *testing.T) {
+	initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
+
+	chCloseRelease := make(chan struct{})
+	var releaseChClose sync.Once
+	unlockChClose := func() { releaseChClose.Do(func() { close(chCloseRelease) }) }
+	t.Cleanup(unlockChClose)
+
+	bw := newBlockingWriter()
+	connCloser := &trackingCloser{onClose: func() {
+		unlockChClose()
+		bw.close()
+	}}
+
+	chCloseDone := make(chan struct{})
+	ch := &fakeChannel{
+		trackingCloser: trackingCloser{
+			onClose: func() {
+				defer close(chCloseDone)
+				<-chCloseRelease
+			},
+		},
+		stdOut: bw,
+		stdErr: &bytes.Buffer{},
+	}
+
+	s := newWriteProgressTestSession(30*time.Millisecond, ch, connCloser, func(ctx context.Context, rw *readwriter.ReadWriter) (context.Context, error) {
+		_, writeErr := rw.Out.Write([]byte("blocked output"))
+		return ctx, writeErr
+	})
+	s.writeStallConnCloseGrace = 20 * time.Millisecond
+
+	_, exitCode, err := s.handleShell(context.Background(), &ssh.Request{})
+
+	require.Equal(t, uint32(1), exitCode)
+	require.ErrorIs(t, err, errWriteStall)
+	require.Eventually(t, ch.closed.Load, time.Second, 5*time.Millisecond, "SSH channel should be closed on write stall")
+	require.True(t, connCloser.closed.Load(), "underlying SSH connection should close when channel Close blocks")
+	require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
+
+	select {
+	case <-chCloseDone:
+	case <-time.After(time.Second):
+		require.Fail(t, "blocked channel Close goroutine did not exit after connection close")
 	}
 }
 

@@ -268,8 +268,8 @@ func (s *session) onWriteStall(
 	)
 
 	cmdCancel()
-	if s.channel != nil {
-		_ = s.channel.Close()
+	if ch := s.channel; ch != nil {
+		go func() { _ = ch.Close() }()
 		if s.conn != nil && monitor != nil && monitor.waitForDrain(s.connCloseGrace()) {
 			return
 		}
