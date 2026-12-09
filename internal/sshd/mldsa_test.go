@@ -33,7 +33,8 @@ func newMLDSASigner(t *testing.T) (ssh.Signer, *pem.Block) {
 }
 
 // TestMLDSAKeys checks that gitlab-sshd accepts an ssh-mldsa44-ed25519 host key
-// and user key, the key type OpenSSH 10.6 generates.
+// and user key, the key type OpenSSH 10.6 generates. Omnibus and the Helm chart
+// leave public_key_algorithms empty, so x/crypto's defaults must include it.
 func TestMLDSAKeys(t *testing.T) {
 	hostSigner, hostBlock := newMLDSASigner(t)
 	hostKeyFile := path.Join(t.TempDir(), "host.key")
@@ -55,30 +56,40 @@ func TestMLDSAKeys(t *testing.T) {
 		},
 	})
 
-	cfg := &config.Config{
-		GitlabURL: url,
-		RootDir:   testRootDir,
-		User:      user,
-		Server: config.ServerConfig{
-			Listen:                  testListenAddr,
-			ConcurrentSessionsLimit: 1,
-			HostKeyFiles:            []string{hostKeyFile},
-			PublicKeyAlgorithms:     []string{ssh.KeyAlgoMLDSA44Ed25519},
-		},
+	for _, tc := range []struct {
+		desc       string
+		algorithms []string
+	}{
+		{desc: "default public key algorithms"},
+		{desc: "configured public key algorithms", algorithms: []string{ssh.KeyAlgoMLDSA44Ed25519}},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := &config.Config{
+				GitlabURL: url,
+				RootDir:   testRootDir,
+				User:      user,
+				Server: config.ServerConfig{
+					Listen:                  testListenAddr,
+					ConcurrentSessionsLimit: 1,
+					HostKeyFiles:            []string{hostKeyFile},
+					PublicKeyAlgorithms:     tc.algorithms,
+				},
+			}
+
+			s, err := NewServer(cfg)
+			require.NoError(t, err)
+			go func() { s.ListenAndServe(context.Background()) }()
+			t.Cleanup(func() { s.Shutdown() })
+			verifyStatus(t, s, StatusReady)
+
+			client, err := ssh.Dial("tcp", s.Addr(), &ssh.ClientConfig{
+				User:              user,
+				Auth:              []ssh.AuthMethod{ssh.PublicKeys(userSigner)},
+				HostKeyAlgorithms: []string{ssh.KeyAlgoMLDSA44Ed25519},
+				HostKeyCallback:   ssh.FixedHostKey(hostSigner.PublicKey()),
+			})
+			require.NoError(t, err)
+			require.NoError(t, client.Close())
+		})
 	}
-
-	s, err := NewServer(cfg)
-	require.NoError(t, err)
-	go func() { s.ListenAndServe(context.Background()) }()
-	t.Cleanup(func() { s.Shutdown() })
-	verifyStatus(t, s, StatusReady)
-
-	client, err := ssh.Dial("tcp", s.Addr(), &ssh.ClientConfig{
-		User:              user,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(userSigner)},
-		HostKeyAlgorithms: []string{ssh.KeyAlgoMLDSA44Ed25519},
-		HostKeyCallback:   ssh.FixedHostKey(hostSigner.PublicKey()),
-	})
-	require.NoError(t, err)
-	require.NoError(t, client.Close())
 }
