@@ -33,13 +33,15 @@ const (
 	otherPrincipal             = "other"
 )
 
-// upstreamCertCodeHash is the SHA-256 of x/crypto's CertChecker.CheckCert and
-// Certificate.bytesForSigning, printed without comments. checkCert and
-// certBytesForSigning are based on them.
-const upstreamCertCodeHash = "3e2e4477d2a9d37e37b6ff12e4b3cd38f336af76d62c168321b39a6fdb61e414"
+// upstreamCertCodeHash is the SHA-256 of x/crypto's CertChecker.Authenticate,
+// CertChecker.CheckCert and Certificate.bytesForSigning, printed without
+// comments. handleUserCertificate does the checks in Authenticate, and checkCert
+// and certBytesForSigning are based on the other two.
+const upstreamCertCodeHash = "9620e74eb4fe5c1aaec7185842a7996960d4e4eccf3fe61f69f3f9f15b882461"
 
 // TestCheckCertTracksUpstream fails when an x/crypto bump changes the upstream
-// code that checkCert copies, so a reviewer can carry over any fix.
+// code that handleUserCertificate and checkCert follow, so a reviewer can carry
+// over any fix.
 func TestCheckCertTracksUpstream(t *testing.T) {
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "golang.org/x/crypto").Output()
 	require.NoError(t, err)
@@ -52,7 +54,7 @@ func TestCheckCertTracksUpstream(t *testing.T) {
 	require.NoError(t, err)
 
 	var buf bytes.Buffer
-	for _, name := range []string{"CheckCert", "bytesForSigning"} {
+	for _, name := range []string{"Authenticate", "CheckCert", "bytesForSigning"} {
 		var fn *ast.FuncDecl
 		for _, decl := range file.Decls {
 			if d, ok := decl.(*ast.FuncDecl); ok && d.Recv != nil && d.Name.Name == name {
@@ -65,9 +67,9 @@ func TestCheckCertTracksUpstream(t *testing.T) {
 
 	sum := sha256.Sum256(buf.Bytes())
 	require.Equal(t, upstreamCertCodeHash, hex.EncodeToString(sum[:]),
-		"x/crypto changed CheckCert or bytesForSigning. Compare them with checkCert "+
-			"and certBytesForSigning in server_config.go, carry over any fix, then "+
-			"update upstreamCertCodeHash.")
+		"x/crypto changed Authenticate, CheckCert or bytesForSigning. Compare them "+
+			"with handleUserCertificate, checkCert and certBytesForSigning in "+
+			"server_config.go, carry over any fix, then update upstreamCertCodeHash.")
 }
 
 func newSigner(t *testing.T, key any) ssh.Signer {

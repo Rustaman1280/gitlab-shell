@@ -365,6 +365,9 @@ func certBytesForSigning(cert *ssh.Certificate) []byte {
 	return out[:len(out)-4]
 }
 
+// handleUserCertificate does the checks in x/crypto's CertChecker.Authenticate:
+// the certificate type, the CA, and checkCert with source-address allowed.
+// TestCheckCertTracksUpstream fails when Authenticate changes upstream.
 func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAddr string, cert *ssh.Certificate) (*ssh.Permissions, error) {
 	caFingerprint := ssh.FingerprintSHA256(cert.SignatureKey)
 
