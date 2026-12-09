@@ -580,18 +580,26 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 	return sshCfg
 }
 
-// validatePublicKeyAlgorithms rejects unsupported entries at startup. x/crypto only
-// checks PublicKeyAuthAlgorithms in NewServerConn, so a typo would otherwise let the
-// server start and then fail every connection.
+// validatePublicKeyAlgorithms checks public_key_algorithms at startup. Since
+// v0.59.0, x/crypto's NewServerConn drops names it does not support and fails
+// only when none is left, which would fail every connection. Refuse to start in
+// that case, and warn about each dropped name otherwise, as
+// validateAlgorithmLists does. A name this build lacks, such as ML-DSA on Go 1.26
+// or with GOFIPS140=v1.0.0, or ssh-dss since v0.60.0, then only logs a warning.
 func validatePublicKeyAlgorithms(algorithms []string) error {
-	supported := ssh.SupportedAlgorithms().PublicKeyAuths
-	insecure := ssh.InsecureAlgorithms().PublicKeyAuths
-
-	for _, algo := range algorithms {
-		if !slices.Contains(supported, algo) && !slices.Contains(insecure, algo) {
-			return fmt.Errorf("unsupported public key authentication algorithm in public_key_algorithms: %q", algo)
-		}
+	if len(algorithms) == 0 {
+		return nil
 	}
+
+	available := slices.Concat(ssh.SupportedAlgorithms().PublicKeyAuths, ssh.InsecureAlgorithms().PublicKeyAuths)
+	dropped := unsupportedAlgorithms(algorithms, available)
+
+	if len(dropped) == len(algorithms) {
+		return fmt.Errorf("every configured algorithm was rejected%s, so every connection would fail: public_key_algorithms (rejected: %s; available: %s)",
+			fipsHint(), quoteList(dropped), quoteList(available))
+	}
+
+	warnDroppedAlgorithms("public_key_algorithms", "public key authentication algorithm", dropped)
 
 	return nil
 }

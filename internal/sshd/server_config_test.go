@@ -120,25 +120,6 @@ func TestNewServerConfigLoadsTrustedCAKeys(t *testing.T) {
 	require.Len(t, cfg.trustedUserCAKeySet, 1)
 }
 
-func TestNewServerConfig_RejectsUnsupportedPublicKeyAlgorithm(t *testing.T) {
-	testRoot := testhelper.PrepareTestRootDir(t)
-
-	srvCfg := config.ServerConfig{
-		Listen:                  localhostIP,
-		ConcurrentSessionsLimit: 1,
-		HostKeyFiles: []string{
-			path.Join(testRoot, "certs/valid/server.key"),
-		},
-		PublicKeyAlgorithms: []string{"ssh-ed25519", "rsa-sha2-999"},
-	}
-
-	_, err := newServerConfig(
-		&config.Config{GitlabURL: localhostURL, User: testUser, Server: srvCfg},
-	)
-
-	require.EqualError(t, err, `unsupported public key authentication algorithm in public_key_algorithms: "rsa-sha2-999"`)
-}
-
 func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 
@@ -197,6 +178,23 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 			desc:      "some cipher names are unrecognized",
 			server:    config.ServerConfig{Ciphers: []string{"aes128-ctr", "aes512-gcm@openssh.com"}},
 			warnMatch: []string{"ignoring unsupported cipher", "aes512-gcm@openssh.com"},
+		},
+		{
+			// x/crypto would fail every connection, so refuse to start.
+			desc:     "every configured public key name is unrecognized",
+			server:   config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-999"}},
+			errMatch: `public_key_algorithms (rejected: "rsa-sha2-999"`,
+		},
+		{
+			desc:      "some public key names are unrecognized",
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-512", "rsa-sha2-999"}},
+			warnMatch: []string{"ignoring unsupported public key authentication algorithm", "rsa-sha2-999"},
+		},
+		{
+			// x/crypto v0.60.0 removed DSA. A list that still names it keeps working.
+			desc:      "ssh-dss is listed",
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-512", "ssh-dss"}},
+			warnMatch: []string{"ignoring unsupported public key authentication algorithm", "ssh-dss"},
 		},
 		{
 			desc:   "empty list, meaning use the defaults",
