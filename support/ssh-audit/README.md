@@ -47,13 +47,11 @@ Non-FIPS:
 make ssh-audit-generate-policy
 ```
 
-FIPS (run in a FIPS build environment such as the CI FIPS image; a FIPS binary
-cannot be built on non-Linux/amd64 hosts):
+FIPS:
 
 ```sh
 make ssh-audit-generate-policy FIPS_MODE=1 \
-  SSH_AUDIT_POLICY=support/ssh-audit/gitlab-sshd-fips.policy \
-  SSH_AUDIT_HOST_KEY_TYPES="rsa ecdsa"
+  SSH_AUDIT_POLICY=support/ssh-audit/gitlab-sshd-fips.policy
 ```
 
 The FIPS algorithm set comes from labkit's `v2/fips/sshalgo` package
@@ -63,10 +61,6 @@ offered only on the Go Cryptographic Module, which `FIPS_MODE=1` builds with
 `GOFIPS140=v1.0.0` unless the toolchain selects another version. In that mode
 x/crypto also drops finite-field Diffie-Hellman and HMAC-SHA-1, so the snapshot
 lacks them.
-
-The FIPS build omits the ed25519 host key on purpose: ED25519 keys are not
-usable under the FIPS crypto module and are rejected at load time
-(`ED25519 keys are not allowed in FIPS mode`).
 
 When the policy already exists, regeneration updates only the algorithm lines
 (host keys, key exchanges, ciphers, MACs) and leaves the name, comments and

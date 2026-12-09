@@ -19,10 +19,7 @@
 #   SSH_AUDIT                 Path to ssh-audit.py (run via python3). If unset,
 #                             an `ssh-audit` executable on PATH is used.
 #   SSH_AUDIT_HOST_KEY_TYPES  Space-separated host key types to generate.
-#                             Defaults to "rsa ecdsa ed25519". ED25519 keys are
-#                             not usable under the FIPS crypto module (they are
-#                             rejected at load time), so the FIPS job sets this
-#                             to "rsa ecdsa".
+#                             Defaults to "rsa ecdsa ed25519".
 #   GITLAB_SSHD_BIN           Path to the gitlab-sshd binary. Defaults to
 #                             bin/gitlab-sshd in the repository root.
 set -euo pipefail

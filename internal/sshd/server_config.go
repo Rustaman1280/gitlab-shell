@@ -570,9 +570,8 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 	// Only set this for FIPS because by default to preserve backwards compatibility
 	// for previous versions that support both secure and insecure defaults.
 	if fips.Enabled() {
-		// This can be dropped once https://github.com/golang-fips/go/issues/316 is supported.
-		// We need to constrain the list of supported algorithms for FIPS because
-		// ED25519 algorithms cause gitlab-sshd to panic.
+		// labkit's sshalgo drops the algorithms that are not FIPS-approved, such
+		// as ChaCha20-Poly1305 and the X25519 key exchanges.
 		//
 		// Right now we use sshalgo.DefaultAlgorithms() instead of sshalgo.SupportedAlgorithms()
 		// to preserve backwards compatibility with clients that are not configured properly.
