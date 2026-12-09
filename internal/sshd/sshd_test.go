@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1065,4 +1066,81 @@ func holdSession(t *testing.T, c *ssh.Client) {
 
 func verifyStatus(t *testing.T, s *Server, st status) {
 	require.Eventually(t, func() bool { return s.getStatus() == st }, 2*time.Second, time.Millisecond)
+}
+
+// TestRejectedKeysCapAPILookups checks that one connection offering many unknown
+// keys triggers at most maxKeyLookups internal API lookups. x/crypto alone would
+// allow 12, because it doesn't count the first 6 rejected queries. A client can
+// still offer 6 keys.
+func TestRejectedKeysCapAPILookups(t *testing.T) {
+	newSigner := func() ssh.Signer {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		signer, err := ssh.NewSignerFromKey(key)
+		require.NoError(t, err)
+		return signer
+	}
+	goodSigner := newSigner()
+	goodKey := base64.RawStdEncoding.EncodeToString(goodSigner.PublicKey().Marshal())
+
+	var lookups atomic.Int32
+	url := testserver.StartSocketHTTPServer(t, []testserver.TestRequestHandler{
+		{
+			Path: authorizedKeysAPIPath,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				lookups.Add(1)
+				if r.URL.Query().Get("key") != goodKey {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				fmt.Fprint(w, `{"id": 1000, "key": "key"}`)
+			},
+		},
+	})
+
+	testRoot := testhelper.PrepareTestRootDir(t)
+	s, err := NewServer(&config.Config{
+		GitlabURL: url,
+		RootDir:   testRootDir,
+		User:      user,
+		Server: config.ServerConfig{
+			Listen:                  testListenAddr,
+			ConcurrentSessionsLimit: 1,
+			HostKeyFiles:            []string{path.Join(testRoot, "certs/valid/server.key")},
+		},
+	})
+	require.NoError(t, err)
+	go func() { s.ListenAndServe(context.Background()) }()
+	t.Cleanup(func() { s.Shutdown() })
+	verifyStatus(t, s, StatusReady)
+
+	dial := func(signers []ssh.Signer) error {
+		clientCfg := clientConfig(t, testRoot)
+		clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signers...)}
+		client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}
+
+	t.Run("only unknown keys", func(t *testing.T) {
+		lookups.Store(0)
+		var signers []ssh.Signer
+		for range 15 {
+			signers = append(signers, newSigner())
+		}
+
+		require.Error(t, dial(signers))
+		require.Equal(t, int32(maxKeyLookups), lookups.Load())
+	})
+
+	t.Run("valid key offered sixth", func(t *testing.T) {
+		var signers []ssh.Signer
+		for range maxKeyLookups - 1 {
+			signers = append(signers, newSigner())
+		}
+
+		require.NoError(t, dial(append(signers, goodSigner)))
+	})
 }

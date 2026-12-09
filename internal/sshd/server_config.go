@@ -4,6 +4,7 @@ package sshd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -296,6 +297,16 @@ func grantCertificate(ctx context.Context, cert *ssh.Certificate, params certifi
 	return buildCertPermissions(cert, extensions)
 }
 
+// maxKeyLookups caps public key checks per connection, and so the internal API
+// lookups they make. Since v0.59.0, x/crypto doesn't count the first
+// MaxAuthTries rejected public key queries as failures, so one connection
+// could otherwise make 12 lookups with the default of 6. Capping
+// here instead of lowering MaxAuthTries keeps 6 tries for clients that sign
+// each key without asking first, such as Paramiko.
+const maxKeyLookups = 6
+
+var errTooManyKeyLookups = errors.New("too many public key lookups")
+
 // source-address is enforced later by crypto/ssh's serverAuthenticate from the
 // permissions we propagate, so it must be accepted here. CertChecker.Authenticate
 // adds it implicitly, but we call CheckCert directly, so we list it ourselves.
@@ -475,7 +486,22 @@ func (s *serverConfig) resolveCertificateViaAPI(ctx context.Context, cert *ssh.C
 // (or certificate) against the internal API and reports the outcome to the
 // connection's outcome (if non-nil) so the connection-level SLI can be emitted.
 func (s *serverConfig) publicKeyCallback(parentCtx context.Context, outcome *connOutcome) func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+	// get runs once per connection, and x/crypto calls the callback from a
+	// single auth loop, so this counts per connection and needs no lock.
+	lookups := 0
+
 	return func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if lookups >= maxKeyLookups {
+			log.FromContext(parentCtx).WarnContext(parentCtx, "public key authentication rejected: too many keys offered",
+				slog.Int("max_key_lookups", maxKeyLookups))
+			if outcome != nil {
+				outcome.observeAuth(errTooManyKeyLookups)
+			}
+
+			return nil, errTooManyKeyLookups
+		}
+		lookups++
+
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		defer cancel()
 		log.FromContext(ctx).InfoContext(ctx, "public key authentication", slog.String("ssh_key_type", key.Type()))
