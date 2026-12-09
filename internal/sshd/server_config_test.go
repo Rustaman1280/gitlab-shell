@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -27,6 +28,13 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/testhelper"
 	"gitlab.com/gitlab-org/labkit/v2/fips"
 	"gitlab.com/gitlab-org/labkit/v2/fips/sshalgo"
+)
+
+// Public key algorithm names that x/crypto v0.60.0 does not support.
+const (
+	unknownPubKeyAlgo        = "rsa-sha2-999"
+	keyAlgoDSA               = "ssh-dss"
+	droppedPubKeyAlgoWarning = "ignoring unsupported public key authentication algorithm"
 )
 
 const (
@@ -131,7 +139,7 @@ func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
 		},
 		// One current and one insecure-but-still-accepted algorithm, matching what
 		// x/crypto lets NewServerConn use.
-		PublicKeyAlgorithms: []string{"rsa-sha2-512", "ssh-rsa"},
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA},
 	}
 
 	_, err := newServerConfig(
@@ -182,19 +190,19 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 		{
 			// x/crypto would fail every connection, so refuse to start.
 			desc:     "every configured public key name is unrecognized",
-			server:   config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-999"}},
+			server:   config.ServerConfig{PublicKeyAlgorithms: []string{unknownPubKeyAlgo}},
 			errMatch: `public_key_algorithms (rejected: "rsa-sha2-999"`,
 		},
 		{
 			desc:      "some public key names are unrecognized",
-			server:    config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-512", "rsa-sha2-999"}},
-			warnMatch: []string{"ignoring unsupported public key authentication algorithm", "rsa-sha2-999"},
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, unknownPubKeyAlgo}},
+			warnMatch: []string{droppedPubKeyAlgoWarning, unknownPubKeyAlgo},
 		},
 		{
 			// x/crypto v0.60.0 removed DSA. A list that still names it keeps working.
 			desc:      "ssh-dss is listed",
-			server:    config.ServerConfig{PublicKeyAlgorithms: []string{"rsa-sha2-512", "ssh-dss"}},
-			warnMatch: []string{"ignoring unsupported public key authentication algorithm", "ssh-dss"},
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA}},
+			warnMatch: []string{droppedPubKeyAlgoWarning, keyAlgoDSA},
 		},
 		{
 			desc:   "empty list, meaning use the defaults",
@@ -248,6 +256,42 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPartlyUnsupportedPublicKeyAlgorithmsHandshake checks that x/crypto drops
+// unsupported public_key_algorithms names during the handshake instead of
+// failing it. validatePublicKeyAlgorithms only warns about such names, so
+// gitlab-sshd would report ready and then fail every connection otherwise. It
+// also checks that the server applies the configured list instead of the
+// defaults.
+func TestPartlyUnsupportedPublicKeyAlgorithmsHandshake(t *testing.T) {
+	s, testRoot := setupServerWithConfig(t, &config.Config{
+		Server: config.ServerConfig{
+			PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, unknownPubKeyAlgo},
+		},
+	})
+
+	dial := func(algorithm string) error {
+		clientCfg := clientConfig(t, testRoot)
+		key, err := os.ReadFile(path.Join(testRoot, "certs/client/key.pem"))
+		require.NoError(t, err)
+		signer, err := ssh.ParsePrivateKey(key)
+		require.NoError(t, err)
+		algoSigner, ok := signer.(ssh.AlgorithmSigner)
+		require.True(t, ok)
+		signer, err = ssh.NewSignerWithAlgorithms(algoSigner, []string{algorithm})
+		require.NoError(t, err)
+		clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+
+		client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}
+
+	require.NoError(t, dial(ssh.KeyAlgoRSASHA512))
+	require.ErrorContains(t, dial(ssh.KeyAlgoRSASHA256), "no common public key signature algorithm")
 }
 
 func TestNewServerConfig_FailsOnBadCAKeyFile(t *testing.T) {
@@ -324,11 +368,6 @@ func TestUserKeyHandling(t *testing.T) {
 			user:        "wrong-user",
 			key:         rsaPublicKey(t),
 			expectedErr: errors.New("unknown user"),
-		}, {
-			desc:        "prohibited dsa key",
-			user:        testUser,
-			key:         dsaPublicKey(t),
-			expectedErr: errors.New("DSA is prohibited"),
 		}, {
 			desc:        "API error",
 			user:        testUser,
@@ -608,17 +647,6 @@ func rsaPublicKey(t *testing.T) ssh.PublicKey {
 	require.NoError(t, err)
 
 	return publicKey
-}
-
-// dsaKey stands in for a DSA key. x/crypto no longer parses ssh-dss keys, so
-// only the key type matters for the rejection check.
-type dsaKey struct{ ssh.PublicKey }
-
-//nolint:staticcheck // SA1019: Intentionally using deprecated DSA for testing rejection
-func (dsaKey) Type() string { return ssh.KeyAlgoDSA }
-
-func dsaPublicKey(t *testing.T) ssh.PublicKey {
-	return dsaKey{rsaPublicKey(t)}
 }
 
 func createCAKeyPair(t *testing.T) (ssh.Signer, ssh.PublicKey) {
@@ -1274,4 +1302,17 @@ func TestPublicKeyCallback_ForwardsClientAddressOnCertificateRejection(t *testin
 			require.Equal(t, tc.expectedIP, checkIP.Load())
 		})
 	}
+}
+
+// TestDSAKeysAreNotParsed checks that x/crypto refuses ssh-dss keys before
+// gitlab-sshd sees them, so handleUserKey needs no DSA check of its own.
+func TestDSAKeysAreNotParsed(t *testing.T) {
+	// An ssh-dss public key is its name followed by the p, q, g and y values.
+	blob := ssh.Marshal(struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{keyAlgoDSA, big.NewInt(23), big.NewInt(11), big.NewInt(4), big.NewInt(8)})
+
+	_, err := ssh.ParsePublicKey(blob)
+	require.EqualError(t, err, `ssh: unknown key algorithm: "ssh-dss"`)
 }
