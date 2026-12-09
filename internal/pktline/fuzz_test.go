@@ -55,9 +55,13 @@ func FuzzReadPacket(f *testing.F) {
 	f.Add([]byte("0000"))
 	f.Add([]byte("ffff"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		pkt, err := ReadPacket(bytes.NewReader(data))
+		reader := bytes.NewReader(data)
+		pkt, err := ReadPacket(reader)
 		if err != nil {
 			return
+		}
+		if consumed := len(data) - reader.Len(); consumed != len(pkt) || !bytes.HasPrefix(data, pkt) {
+			t.Fatalf("ReadPacket consumed %d bytes for a %d-byte packet %q", consumed, len(pkt), pkt)
 		}
 		if len(pkt) < 4 {
 			t.Fatalf("ReadPacket returned %d bytes: %q", len(pkt), pkt)
