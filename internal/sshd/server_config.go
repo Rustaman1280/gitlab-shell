@@ -296,6 +296,12 @@ func grantCertificate(ctx context.Context, cert *ssh.Certificate, params certifi
 	return buildCertPermissions(cert, extensions)
 }
 
+// maxAuthTries caps failed authentication attempts per connection. Since
+// v0.60.0, x/crypto doesn't count the first MaxAuthTries rejected public key
+// queries, and each query is one internal API lookup. 3 keeps the cap at 6
+// lookups and 6 offered keys per connection, as with the old default of 6.
+const maxAuthTries = 3
+
 // source-address is enforced later by crypto/ssh's serverAuthenticate from the
 // permissions we propagate, so it must be accepted here. CertChecker.Authenticate
 // adds it implicitly, but we call CheckCert directly, so we list it ourselves.
@@ -542,6 +548,7 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 		PublicKeyCallback:   s.publicKeyCallback(parentCtx, outcome),
 		GSSAPIWithMICConfig: gssapiWithMICConfig,
 		ServerVersion:       "SSH-2.0-GitLab-SSHD",
+		MaxAuthTries:        maxAuthTries,
 	}
 
 	// Only set this for FIPS because by default to preserve backwards compatibility
