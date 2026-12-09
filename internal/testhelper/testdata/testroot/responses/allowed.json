@@ -6,6 +6,7 @@
 	"gl_username": "root",
 	"git_config_options": ["option"],
 	"ssh_over_http_body_framing": "v1",
+	"ssh_over_http_idle_split": "v1",
 	"gitaly": {
 		"repository": {
 			"storage_name": "default",

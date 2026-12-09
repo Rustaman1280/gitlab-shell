@@ -47,7 +47,16 @@ func (c *CellsPullCommand) Execute(ctx context.Context) error {
 
 	log.FromContext(ctx).InfoContext(ctx, "Cells: using SSH-over-HTTP upload-pack",
 		slog.String("cell_address", c.Response.CellAddress),
-		slog.String("body_framing", gitClient.framing.String()))
+		slog.String("body_framing", gitClient.framing.String()),
+		slog.Bool("idle_split", gitClient.idleSplit))
+
+	if gitClient.idleSplit {
+		if err := newPullSession(c.ReadWriter, gitClient, c.Args.Env.GitProtocolVersion).run(ctx); err != nil {
+			return withCellsContext("upload-pack", err)
+		}
+
+		return nil
+	}
 
 	if err := pipeRequest(ctx, c.ReadWriter, gitClient.framing.wrap(readUploadPackRequest), gitClient.SSHUploadPack); err != nil {
 		return withCellsContext("upload-pack", err)
@@ -211,7 +220,8 @@ func withCellsContext(op string, err error) error {
 // encoded with framing so they match that header.
 type cellsGitClient struct {
 	*git.Client
-	framing bodyFraming
+	framing   bodyFraming
+	idleSplit bool
 }
 
 func buildCellsGitClient(
@@ -255,8 +265,9 @@ func buildCellsGitClient(
 	}
 
 	return &cellsGitClient{
-		Client:  &git.Client{URL: repoURL, Headers: headers, PrepareRequest: prepareRequest},
-		framing: framing,
+		Client:    &git.Client{URL: repoURL, Headers: headers, PrepareRequest: prepareRequest},
+		framing:   framing,
+		idleSplit: response.SSHOverHTTPIdleSplit == idleSplitV1,
 	}, nil
 }
 
