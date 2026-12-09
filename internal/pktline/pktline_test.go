@@ -53,6 +53,21 @@ func TestScanner(t *testing.T) {
 			out:  []string{pktlineHelloWorld},
 			fail: true,
 		},
+		{
+			desc: "signed length prefix",
+			in:   "+009done\n",
+			fail: true,
+		},
+		{
+			desc: "signed length prefix on a magic packet",
+			in:   "+000",
+			fail: true,
+		},
+		{
+			desc: "negative length prefix",
+			in:   "-001",
+			fail: true,
+		},
 	}
 
 	for _, tc := range testCases {
