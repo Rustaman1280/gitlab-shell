@@ -28,6 +28,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/testhelper"
 	"gitlab.com/gitlab-org/labkit/v2/fips"
 	"gitlab.com/gitlab-org/labkit/v2/fips/sshalgo"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 )
 
 // Public key algorithm names that x/crypto v0.60.0 does not support.
@@ -126,6 +127,20 @@ func TestNewServerConfigLoadsTrustedCAKeys(t *testing.T) {
 
 	// Smoke test: verify CA keys were loaded via newServerConfig wiring
 	require.Len(t, cfg.trustedUserCAKeySet, 1)
+}
+
+// newTestServerConfig builds a serverConfig through newServerConfig, so the
+// startup checks run, with a host key and the given server settings.
+func newTestServerConfig(t *testing.T, srvCfg config.ServerConfig) *serverConfig {
+	t.Helper()
+
+	testRoot := testhelper.PrepareTestRootDir(t)
+	srvCfg.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
+
+	cfg, err := newServerConfig(&config.Config{GitlabURL: localhostURL, User: testUser, Server: srvCfg})
+	require.NoError(t, err)
+
+	return cfg
 }
 
 func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
@@ -258,14 +273,17 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 	}
 }
 
-// TestPartlyUnsupportedPublicKeyAlgorithmsHandshake checks that x/crypto drops
-// unsupported public_key_algorithms names during the handshake instead of
-// failing it. validatePublicKeyAlgorithms only warns about such names, so
-// gitlab-sshd would report ready and then fail every connection otherwise. It
-// also checks that the server applies the configured list instead of the
-// defaults.
+// TestPartlyUnsupportedPublicKeyAlgorithmsHandshake checks that a
+// public_key_algorithms list with unsupported names still lets clients log in.
+// filterPublicKeyAlgorithms warns about those names and leaves them out at
+// startup, so logins work with the names that are left. It also checks that
+// the server applies that narrowed list instead of the defaults, and logs it
+// at startup.
 func TestPartlyUnsupportedPublicKeyAlgorithmsHandshake(t *testing.T) {
-	s, testRoot := setupServerWithConfig(t, &config.Config{
+	buf := &syncBuffer{}
+	ctx := log.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(buf, nil)))
+
+	s, testRoot := setupServerWithContext(ctx, t, &config.Config{
 		Server: config.ServerConfig{
 			PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, unknownPubKeyAlgo},
 		},
@@ -292,6 +310,7 @@ func TestPartlyUnsupportedPublicKeyAlgorithmsHandshake(t *testing.T) {
 
 	require.NoError(t, dial(ssh.KeyAlgoRSASHA512))
 	require.ErrorContains(t, dial(ssh.KeyAlgoRSASHA256), "no common public key signature algorithm")
+	require.Contains(t, string(buf.Bytes()), `"supported_public_key_algorithms":["rsa-sha2-512"]`)
 }
 
 func TestNewServerConfig_FailsOnBadCAKeyFile(t *testing.T) {
@@ -537,6 +556,30 @@ func TestFipsDefaultAlgorithms(t *testing.T) {
 	require.Equal(t, algorithms.Ciphers, sshServerConfig.Ciphers)
 }
 
+func TestFipsPublicKeyAlgorithms(t *testing.T) {
+	if !fips.Enabled() {
+		t.Skip()
+	}
+
+	// x/crypto accepts ssh-rsa, but the module refuses its SHA-1 signatures.
+	_, err := filterPublicKeyAlgorithms([]string{ssh.KeyAlgoRSA})
+	require.ErrorContains(t, err, "every configured algorithm was rejected")
+
+	// Security-key algorithms an admin lists keep working, as before.
+	srvCfg := newTestServerConfig(t, config.ServerConfig{
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519, ssh.KeyAlgoRSA},
+	})
+	require.Equal(t, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
+}
+
+func TestConfiguredPublicKeyAlgorithmsDropUnsupported(t *testing.T) {
+	srvCfg := newTestServerConfig(t, config.ServerConfig{
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, ssh.KeyAlgoECDSA256},
+	})
+
+	require.Equal(t, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoECDSA256}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
+}
+
 func TestNonFipsDefaultAlgorithms(t *testing.T) {
 	if fips.Enabled() {
 		t.Skip()
@@ -578,6 +621,7 @@ func TestCustomAlgorithms(t *testing.T) {
 				PublicKeyAlgorithms: customPublicKeyAlgorithms,
 			},
 		},
+		publicKeyAlgorithms: customPublicKeyAlgorithms,
 	}
 	sshServerConfig := srvCfg.get(context.Background(), nil)
 

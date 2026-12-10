@@ -41,6 +41,7 @@ type serverConfig struct {
 	hostKeys              []ssh.Signer
 	hostKeyToCertMap      map[string]*ssh.Certificate
 	trustedUserCAKeySet   map[string]struct{}
+	publicKeyAlgorithms   []string
 	authorizedKeysClient  *authorizedkeys.Client
 	authorizedCertsClient *authorizedcerts.Client
 }
@@ -161,7 +162,8 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 
 	hostKeyToCertMap := parseHostCerts(hostKeys, cfg.Server.HostCertFiles)
 
-	if err = validatePublicKeyAlgorithms(cfg.Server.PublicKeyAlgorithms); err != nil {
+	publicKeyAlgorithms, err := filterPublicKeyAlgorithms(cfg.Server.PublicKeyAlgorithms)
+	if err != nil {
 		return nil, err
 	}
 
@@ -188,6 +190,7 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 		hostKeys:              hostKeys,
 		hostKeyToCertMap:      hostKeyToCertMap,
 		trustedUserCAKeySet:   trustedUserCAKeySet,
+		publicKeyAlgorithms:   publicKeyAlgorithms,
 	}, nil
 }
 
@@ -600,33 +603,55 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 	return sshCfg
 }
 
-// validatePublicKeyAlgorithms checks public_key_algorithms at startup. Since
-// v0.59.0, x/crypto's NewServerConn drops names it does not support and fails
-// only when none is left, which would fail every connection. Refuse to start in
-// that case, and warn about each dropped name otherwise, as
-// validateAlgorithmLists does. A name this build lacks, such as ML-DSA on Go 1.26
-// or with GOFIPS140=v1.0.0, or ssh-dss since v0.60.0, then only logs a warning.
-func validatePublicKeyAlgorithms(algorithms []string) error {
+// filterPublicKeyAlgorithms checks public_key_algorithms at startup and returns
+// the list the server applies. Since v0.59.0, x/crypto's NewServerConn drops
+// names it does not support and fails only when none is left, which would fail
+// every connection. Refuse to start in that case, and otherwise warn about each
+// dropped name and leave it out, as validateAlgorithmLists does. A name this
+// build lacks, such as ML-DSA on Go 1.26 or with GOFIPS140=v1.0.0, or ssh-dss
+// since v0.60.0, then only logs a warning. Leaving the names out matters for
+// ssh-rsa under FIPS, which x/crypto would keep.
+func filterPublicKeyAlgorithms(algorithms []string) ([]string, error) {
 	if len(algorithms) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	available := slices.Concat(ssh.SupportedAlgorithms().PublicKeyAuths, ssh.InsecureAlgorithms().PublicKeyAuths)
+	available := availablePublicKeyAlgorithms()
 	dropped := unsupportedAlgorithms(algorithms, available)
 
 	if len(dropped) == len(algorithms) {
-		return fmt.Errorf("every configured algorithm was rejected%s, so every connection would fail: public_key_algorithms (rejected: %s; available: %s)",
+		return nil, fmt.Errorf("every configured algorithm was rejected%s, so every connection would fail: public_key_algorithms (rejected: %s; available: %s)",
 			fipsHint(), quoteList(dropped), quoteList(available))
 	}
 
 	warnDroppedAlgorithms("public_key_algorithms", "public key authentication algorithm", dropped)
 
-	return nil
+	return slices.DeleteFunc(slices.Clone(algorithms), func(algo string) bool {
+		return slices.Contains(dropped, algo)
+	}), nil
 }
 
+// availablePublicKeyAlgorithms returns the public key algorithms gitlab-sshd
+// accepts in public_key_algorithms. Under FIPS it leaves out x/crypto's
+// insecure list, which is only ssh-rsa: x/crypto still accepts it, but the
+// module refuses its SHA-1 signatures, so every RSA login would fail.
+// Security-key algorithms stay available when an admin lists them, since the
+// server only verifies their signatures, and does so inside the module.
+func availablePublicKeyAlgorithms() []string {
+	supported := ssh.SupportedAlgorithms().PublicKeyAuths
+	if fips.Enabled() {
+		return supported
+	}
+
+	return slices.Concat(supported, ssh.InsecureAlgorithms().PublicKeyAuths)
+}
+
+// configurePublicKeyAlgorithms applies the list filterPublicKeyAlgorithms
+// returned at startup. x/crypto clones it for each connection, so it can be
+// shared.
 func (s *serverConfig) configurePublicKeyAlgorithms(sshCfg *ssh.ServerConfig) {
-	if len(s.cfg.Server.PublicKeyAlgorithms) > 0 {
-		sshCfg.PublicKeyAuthAlgorithms = s.cfg.Server.PublicKeyAlgorithms
+	if len(s.publicKeyAlgorithms) > 0 {
+		sshCfg.PublicKeyAuthAlgorithms = s.publicKeyAlgorithms
 	}
 }
 
