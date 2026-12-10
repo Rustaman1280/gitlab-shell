@@ -2,6 +2,7 @@ package pktline
 
 import (
 	"bytes"
+	"io"
 	"strconv"
 	"testing"
 )
@@ -41,6 +42,8 @@ func FuzzScanner(f *testing.F) {
 		[]byte("0001" + "0009done\n"),
 		[]byte("zzzz"),
 		[]byte("0010"),
+		[]byte("+00000000"),
+		[]byte("+009done\n"),
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -48,8 +51,20 @@ func FuzzScanner(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		scanner := NewScanner(bytes.NewReader(data))
+		var framed []byte
 		for scanner.Scan() {
 			checkPacket(t, scanner.Bytes())
+			framed = append(framed, scanner.Bytes()...)
+		}
+
+		// Framing: the packets joined back together are a prefix of the
+		// input, and the whole input when the scanner finished without error.
+		// This catches skipped or duplicated bytes that checkPacket cannot.
+		if !bytes.HasPrefix(data, framed) {
+			t.Fatalf("framed packets %q are not a prefix of input %q", framed, data)
+		}
+		if scanner.Err() == nil && !bytes.Equal(framed, data) {
+			t.Fatalf("scanner finished cleanly but framed %q from input %q", framed, data)
 		}
 	})
 }
@@ -71,5 +86,55 @@ func FuzzReadPacket(f *testing.F) {
 			t.Fatalf("ReadPacket consumed %d bytes for a %d-byte packet %q", consumed, len(pkt), pkt)
 		}
 		checkPacket(t, pkt)
+	})
+}
+
+// FuzzScannerMatchesReadPacket runs the scanner and ReadPacket over the same
+// input and checks that they frame it into the same packets and agree on
+// whether the input is well formed. The scanner reports a clean end of input
+// through scanner.Err() == nil, which ReadPacket reports as io.EOF at a packet
+// boundary.
+func FuzzScannerMatchesReadPacket(f *testing.F) {
+	f.Add([]byte("0009done\n0000"))
+	f.Add([]byte("+00000000"))
+	f.Add([]byte("+009done\n"))
+	f.Add([]byte("0014abc"))
+	f.Add([]byte("00"))
+	f.Add([]byte("zzzz"))
+	f.Add([]byte("0003"))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var scanned [][]byte
+		scanner := NewScanner(bytes.NewReader(data))
+		for scanner.Scan() {
+			scanned = append(scanned, append([]byte(nil), scanner.Bytes()...))
+		}
+		scanErr := scanner.Err()
+
+		var read [][]byte
+		var readErr error
+		reader := bytes.NewReader(data)
+		for {
+			pkt, err := ReadPacket(reader)
+			if err != nil {
+				if err != io.EOF {
+					readErr = err
+				}
+				break
+			}
+			read = append(read, pkt)
+		}
+
+		if len(scanned) != len(read) {
+			t.Fatalf("scanner framed %d packets, ReadPacket %d, for %q", len(scanned), len(read), data)
+		}
+		for i := range scanned {
+			if !bytes.Equal(scanned[i], read[i]) {
+				t.Fatalf("packet %d differs: scanner %q, ReadPacket %q, for %q", i, scanned[i], read[i], data)
+			}
+		}
+		if (scanErr == nil) != (readErr == nil) {
+			t.Fatalf("error disagreement for %q: scanner %v, ReadPacket %v", data, scanErr, readErr)
+		}
 	})
 }
