@@ -67,6 +67,28 @@ func parseHostKeys(keyFiles []string) []ssh.Signer {
 	return hostKeys
 }
 
+// restrictFIPSHostKeys narrows each host key to the signature algorithms a FIPS
+// server may offer. x/crypto advertises ssh-rsa for an RSA host key, but the
+// module refuses SHA-1 signatures, so a client that only offers ssh-rsa would
+// negotiate it and then lose the connection. With ssh-rsa removed, that client
+// gets a clear "no matching host key type" error instead. Keys with no approved
+// algorithm, such as security-key host keys, are skipped.
+func restrictFIPSHostKeys(hostKeys []ssh.Signer) []ssh.Signer {
+	restricted := make([]ssh.Signer, 0, len(hostKeys))
+	for _, key := range hostKeys {
+		signer, err := sshalgo.HostKeySigner(key)
+		if err != nil {
+			slog.Default().Error("Failed to use host key in FIPS mode",
+				slog.String("ssh_key_type", key.PublicKey().Type()), log.ErrorMessage(err.Error()))
+			continue
+		}
+
+		restricted = append(restricted, signer)
+	}
+
+	return restricted
+}
+
 func parseHostCerts(hostKeys []ssh.Signer, certFiles []string) map[string]*ssh.Certificate {
 	keyToCertMap := map[string]*ssh.Certificate{}
 	hostKeyIndex := make(map[string]int)
@@ -161,6 +183,13 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 	}
 
 	hostKeyToCertMap := parseHostCerts(hostKeys, cfg.Server.HostCertFiles)
+
+	if fips.Enabled() {
+		hostKeys = restrictFIPSHostKeys(hostKeys)
+		if len(hostKeys) == 0 {
+			return nil, fmt.Errorf("no host keys could be loaded in FIPS mode, aborting")
+		}
+	}
 
 	publicKeyAlgorithms, err := filterPublicKeyAlgorithms(cfg.Server.PublicKeyAlgorithms)
 	if err != nil {

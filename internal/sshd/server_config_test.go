@@ -572,6 +572,20 @@ func TestFipsPublicKeyAlgorithms(t *testing.T) {
 	require.Equal(t, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
 }
 
+func TestFipsHostKeysOmitSSHRSA(t *testing.T) {
+	if !fips.Enabled() {
+		t.Skip()
+	}
+
+	caSigner, _ := createCAKeyPair(t)
+	restricted := restrictFIPSHostKeys([]ssh.Signer{caSigner})
+	require.Len(t, restricted, 1)
+
+	signer, ok := restricted[0].(ssh.MultiAlgorithmSigner)
+	require.True(t, ok)
+	require.Equal(t, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}, signer.Algorithms())
+}
+
 func TestConfiguredPublicKeyAlgorithmsDropUnsupported(t *testing.T) {
 	srvCfg := newTestServerConfig(t, config.ServerConfig{
 		PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, ssh.KeyAlgoECDSA256},
