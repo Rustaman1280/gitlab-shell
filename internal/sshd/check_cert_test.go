@@ -7,13 +7,17 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"go/ast"
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"io"
+	"math/big"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,13 +35,17 @@ const (
 	forceCommandOption         = "force-command"
 	errUnsupportedForceCommand = `ssh: unsupported critical option "force-command" in certificate`
 	otherPrincipal             = "other"
+	tamperedKeyID              = "admin@example.com"
+	certsGoFile                = "certs.go"
+	certCheckerType            = "CertChecker"
 )
 
 // upstreamCertCodeHash is the SHA-256 of x/crypto's CertChecker.Authenticate,
-// CertChecker.CheckCert and Certificate.bytesForSigning, printed without
-// comments. handleUserCertificate does the checks in Authenticate, and checkCert
-// and certBytesForSigning are based on the other two.
-const upstreamCertCodeHash = "9620e74eb4fe5c1aaec7185842a7996960d4e4eccf3fe61f69f3f9f15b882461"
+// CertChecker.CheckCert, Certificate.bytesForSigning, skKeyWithoutUP and the
+// Verify methods of both security-key types, printed without comments.
+// handleUserCertificate does the checks in Authenticate, and checkCert,
+// certBytesForSigning and verifySKSignatureWithoutUP are based on the rest.
+const upstreamCertCodeHash = "adf8d881cd67c29fc3905f2a04a8756c34a9374e03ac96c72a972a349b07a41a"
 
 // TestCheckCertTracksUpstream fails when an x/crypto bump changes the upstream
 // code that handleUserCertificate and checkCert follow, so a reviewer can carry
@@ -49,27 +57,57 @@ func TestCheckCertTracksUpstream(t *testing.T) {
 	require.NotEmpty(t, dir, "x/crypto source not found, run go mod download")
 
 	fset := token.NewFileSet()
-	// Without parser.ParseComments, most comment-only changes don't change the hash.
-	file, err := parser.ParseFile(fset, filepath.Join(dir, "ssh", "certs.go"), nil, 0)
-	require.NoError(t, err)
-
+	files := map[string]*ast.File{}
 	var buf bytes.Buffer
-	for _, name := range []string{"Authenticate", "CheckCert", "bytesForSigning"} {
-		var fn *ast.FuncDecl
-		for _, decl := range file.Decls {
-			if d, ok := decl.(*ast.FuncDecl); ok && d.Recv != nil && d.Name.Name == name {
-				fn = d
+	for _, fn := range []struct{ file, recv, name string }{
+		{certsGoFile, certCheckerType, "Authenticate"},
+		{certsGoFile, certCheckerType, "CheckCert"},
+		{certsGoFile, "Certificate", "bytesForSigning"},
+		{"server.go", "", "skKeyWithoutUP"},
+		{"keys.go", "skECDSAPublicKey", "Verify"},
+		{"keys.go", "skEd25519PublicKey", "Verify"},
+	} {
+		file, ok := files[fn.file]
+		if !ok {
+			// Without parser.ParseComments, most comment-only changes don't change the hash.
+			file, err = parser.ParseFile(fset, filepath.Join(dir, "ssh", fn.file), nil, 0)
+			require.NoError(t, err)
+			files[fn.file] = file
+		}
+
+		var decl *ast.FuncDecl
+		for _, d := range file.Decls {
+			if d, ok := d.(*ast.FuncDecl); ok && d.Name.Name == fn.name && receiverName(d) == fn.recv {
+				decl = d
 			}
 		}
-		require.NotNil(t, fn, "%s not found in x/crypto ssh/certs.go", name)
-		require.NoError(t, printer.Fprint(&buf, fset, fn))
+		require.NotNil(t, decl, "%s.%s not found in x/crypto ssh/%s", fn.recv, fn.name, fn.file)
+		require.NoError(t, printer.Fprint(&buf, fset, decl))
 	}
 
 	sum := sha256.Sum256(buf.Bytes())
 	require.Equal(t, upstreamCertCodeHash, hex.EncodeToString(sum[:]),
-		"x/crypto changed Authenticate, CheckCert or bytesForSigning. Compare them "+
-			"with handleUserCertificate, checkCert and certBytesForSigning in "+
-			"server_config.go, carry over any fix, then update upstreamCertCodeHash.")
+		"x/crypto changed the certificate or security-key verification code. Compare it "+
+			"with handleUserCertificate, checkCert, certBytesForSigning and "+
+			"verifySKSignatureWithoutUP, carry over any fix, then update upstreamCertCodeHash.")
+}
+
+// receiverName returns the type name of a method's receiver, or "" for a
+// function.
+func receiverName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return ""
+	}
+
+	typ := fn.Recv.List[0].Type
+	if star, ok := typ.(*ast.StarExpr); ok {
+		typ = star.X
+	}
+	if ident, ok := typ.(*ast.Ident); ok {
+		return ident.Name
+	}
+
+	return ""
 }
 
 func newSigner(t *testing.T, key any) ssh.Signer {
@@ -79,6 +117,87 @@ func newSigner(t *testing.T, key any) ssh.Signer {
 	require.NoError(t, err)
 
 	return signer
+}
+
+// skUserPresent is the user-presence (UP) flag in a security-key signature.
+const skUserPresent = 0x01
+
+// skSigner signs like a FIDO security key, for a CA or a user. flags sets the
+// user-presence flag, which a key created with no-touch-required leaves clear.
+type skSigner struct {
+	pub     ssh.PublicKey
+	ecdsa   *ecdsa.PrivateKey
+	ed25519 ed25519.PrivateKey
+	flags   byte
+}
+
+const skTestApplication = "ssh:"
+
+func newSKSigner(t *testing.T, keyType string, flags byte) *skSigner {
+	t.Helper()
+
+	s := &skSigner{flags: flags}
+	var wire []byte
+	switch keyType {
+	case ssh.KeyAlgoSKECDSA256:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		ecdhKey, err := key.PublicKey.ECDH()
+		require.NoError(t, err)
+		s.ecdsa = key
+		wire = ssh.Marshal(struct {
+			Type, Curve string
+			Key         []byte
+			Application string
+		}{keyType, "nistp256", ecdhKey.Bytes(), skTestApplication})
+	case ssh.KeyAlgoSKED25519:
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		s.ed25519 = key
+		wire = ssh.Marshal(struct {
+			Type        string
+			Key         []byte
+			Application string
+		}{keyType, pub, skTestApplication})
+	default:
+		require.FailNow(t, "unsupported security key type", keyType)
+	}
+
+	pub, err := ssh.ParsePublicKey(wire)
+	require.NoError(t, err)
+	s.pub = pub
+
+	return s
+}
+
+func (s *skSigner) PublicKey() ssh.PublicKey { return s.pub }
+
+func (s *skSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	const counter = 1
+	appDigest := sha256.Sum256([]byte(skTestApplication))
+	dataDigest := sha256.Sum256(data)
+	signed := slices.Concat(appDigest[:], []byte{s.flags}, binary.BigEndian.AppendUint32(nil, counter), dataDigest[:])
+
+	var blob []byte
+	if s.ecdsa != nil {
+		digest := sha256.Sum256(signed)
+		r, ss, err := ecdsa.Sign(rand, s.ecdsa, digest[:])
+		if err != nil {
+			return nil, err
+		}
+		blob = ssh.Marshal(struct{ R, S *big.Int }{r, ss})
+	} else {
+		blob = ed25519.Sign(s.ed25519, signed)
+	}
+
+	return &ssh.Signature{
+		Format: s.pub.Type(),
+		Blob:   blob,
+		Rest: ssh.Marshal(struct {
+			Flags   byte
+			Counter uint32
+		}{s.flags, counter}),
+	}, nil
 }
 
 func newTestCert(t *testing.T, ca ssh.Signer, now time.Time, principals []string, modify, tamper func(*ssh.Certificate)) *ssh.Certificate {
@@ -127,6 +246,10 @@ func TestCheckCertMatchesUpstream(t *testing.T) {
 	_, otherKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	otherCA := newSigner(t, otherKey)
+	skECCA := newSKSigner(t, ssh.KeyAlgoSKECDSA256, skUserPresent)
+	skECNoTouchCA := newSKSigner(t, ssh.KeyAlgoSKECDSA256, 0)
+	skEdCA := newSKSigner(t, ssh.KeyAlgoSKED25519, skUserPresent)
+	skEdNoTouchCA := newSKSigner(t, ssh.KeyAlgoSKED25519, 0)
 
 	testCases := []struct {
 		desc        string
@@ -144,6 +267,18 @@ func TestCheckCertMatchesUpstream(t *testing.T) {
 		}, {
 			desc: "valid, ECDSA CA",
 			ca:   ecCA,
+		}, {
+			desc: "valid, security-key ECDSA CA",
+			ca:   skECCA,
+		}, {
+			desc: "valid, security-key ECDSA CA without user presence",
+			ca:   skECNoTouchCA,
+		}, {
+			desc: "valid, security-key Ed25519 CA",
+			ca:   skEdCA,
+		}, {
+			desc: "valid, security-key Ed25519 CA without user presence",
+			ca:   skEdNoTouchCA,
 		}, {
 			desc:   "host certificate type is not checked here",
 			ca:     edCA,
@@ -205,7 +340,7 @@ func TestCheckCertMatchesUpstream(t *testing.T) {
 		}, {
 			desc:        "key ID changed after signing",
 			ca:          rsaCA,
-			tamper:      func(c *ssh.Certificate) { c.KeyId = "admin@example.com" },
+			tamper:      func(c *ssh.Certificate) { c.KeyId = tamperedKeyID },
 			expectedErr: errCertBadSignature,
 		}, {
 			desc:        "expiry extended after signing",
@@ -216,6 +351,26 @@ func TestCheckCertMatchesUpstream(t *testing.T) {
 			desc:        "signature key swapped after signing",
 			ca:          edCA,
 			tamper:      func(c *ssh.Certificate) { c.SignatureKey = otherCA.PublicKey() },
+			expectedErr: errCertBadSignature,
+		}, {
+			desc:        "security-key ECDSA CA, key ID changed after signing",
+			ca:          skECNoTouchCA,
+			tamper:      func(c *ssh.Certificate) { c.KeyId = tamperedKeyID },
+			expectedErr: errCertBadSignature,
+		}, {
+			desc:        "security-key Ed25519 CA, key ID changed after signing",
+			ca:          skEdNoTouchCA,
+			tamper:      func(c *ssh.Certificate) { c.KeyId = tamperedKeyID },
+			expectedErr: errCertBadSignature,
+		}, {
+			desc: "security-key CA, user-presence flag set after signing",
+			ca:   skEdNoTouchCA,
+			tamper: func(c *ssh.Certificate) {
+				c.Signature.Rest = ssh.Marshal(struct {
+					Flags   byte
+					Counter uint32
+				}{skUserPresent, 1})
+			},
 			expectedErr: errCertBadSignature,
 		},
 	}
@@ -235,6 +390,22 @@ func TestCheckCertMatchesUpstream(t *testing.T) {
 
 			require.Equal(t, errString(upstreamErr), errString(ourErr))
 			require.Equal(t, tc.expectedErr, errString(ourErr))
+		})
+	}
+}
+
+// TestCheckCertSecurityKeyCAWithoutUserPresence checks that a certificate
+// without principals from a security-key CA created with no-touch-required
+// still verifies, as it did before x/crypto v0.59.0. A plain Verify requires
+// the user-presence flag, so this needs verifySKSignatureWithoutUP.
+func TestCheckCertSecurityKeyCAWithoutUserPresence(t *testing.T) {
+	now := time.Now()
+	for _, keyType := range []string{ssh.KeyAlgoSKECDSA256, ssh.KeyAlgoSKED25519} {
+		t.Run(keyType, func(t *testing.T) {
+			cert := newTestCert(t, newSKSigner(t, keyType, 0), now, nil, nil, nil)
+
+			require.Error(t, cert.SignatureKey.Verify(certBytesForSigning(cert), cert.Signature))
+			require.NoError(t, checkCert(testUser, cert, now))
 		})
 	}
 }

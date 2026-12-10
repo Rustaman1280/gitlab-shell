@@ -345,10 +345,7 @@ func checkCert(user string, cert *ssh.Certificate, now time.Time) error {
 		return fmt.Errorf("ssh: cert has expired")
 	}
 
-	// Unlike CheckCert, this does not waive the FIDO user-presence flag on
-	// the CA signature. A cert without principals fails if its CA is on a
-	// security key created with no-touch-required.
-	if err := cert.SignatureKey.Verify(certBytesForSigning(cert), cert.Signature); err != nil {
+	if err := verifyCertSignature(cert); err != nil {
 		return fmt.Errorf("ssh: certificate signature does not verify")
 	}
 
