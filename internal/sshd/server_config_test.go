@@ -580,6 +580,54 @@ func TestConfiguredPublicKeyAlgorithmsDropUnsupported(t *testing.T) {
 	require.Equal(t, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoECDSA256}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
 }
 
+// TestSecurityKeyLogin logs in with security-key user keys through a running
+// server. ssh-audit can't see public key authentication algorithms, so this is
+// what checks that public_key_algorithms keeps security keys working when an
+// admin lists them, with and without FIPS.
+func TestSecurityKeyLogin(t *testing.T) {
+	testCases := []struct {
+		desc       string
+		algorithms []string
+		allowed    bool
+	}{
+		{
+			desc:       "listed",
+			algorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256},
+			allowed:    true,
+		},
+		{
+			desc:       "not listed",
+			algorithms: []string{ssh.KeyAlgoED25519},
+		},
+		{
+			// labkit's FIPS defaults leave security keys out.
+			desc:    "default",
+			allowed: !fips.Enabled(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			s, testRoot := setupServerWithConfig(t, &config.Config{
+				Server: config.ServerConfig{PublicKeyAlgorithms: tc.algorithms},
+			})
+
+			for _, keyType := range []string{ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256} {
+				clientCfg := clientConfig(t, testRoot)
+				clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(newSKSigner(t, keyType, skUserPresent))}
+
+				client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+				if !tc.allowed {
+					require.Error(t, err, keyType)
+					continue
+				}
+				require.NoError(t, err, keyType)
+				require.NoError(t, client.Close())
+			}
+		})
+	}
+}
+
 func TestNonFipsDefaultAlgorithms(t *testing.T) {
 	if fips.Enabled() {
 		t.Skip()
