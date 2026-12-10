@@ -104,6 +104,9 @@ func TestReadPacket(t *testing.T) {
 		{desc: "empty input", wantErr: io.EOF},
 		{desc: "incomplete prefix", input: "000", wantErr: io.ErrUnexpectedEOF},
 		{desc: "non-hexadecimal prefix", input: "zzzz", wantErr: strconv.ErrSyntax},
+		{desc: "signed length prefix", input: "+009done\n", wantErr: strconv.ErrSyntax},
+		{desc: "signed length prefix on a magic packet", input: "+000", wantErr: strconv.ErrSyntax},
+		{desc: "negative length prefix", input: "-001", wantErr: strconv.ErrSyntax},
 		{desc: "length prefix only", input: "0008", wantErr: io.ErrUnexpectedEOF},
 		{desc: "incomplete data", input: "0008abc", wantErr: io.ErrUnexpectedEOF},
 	}

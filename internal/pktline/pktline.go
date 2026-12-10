@@ -125,12 +125,15 @@ func pktLineSplitter(data []byte, atEOF bool) (advance int, token []byte, err er
 	// accept a leading sign, so "+009" and "+000" would frame as packets
 	// even though Git rejects them. ReadPacket already parses the same
 	// prefix with ParseUint, and the two must agree.
-	pktLength64, err := strconv.ParseUint(string(data[:4]), 16, 0)
+	pktLength64, err := strconv.ParseUint(string(data[:4]), 16, 16)
 	if err != nil {
 		return 0, nil, fmt.Errorf("pktLineSplitter: decode length: %v", err)
 	}
 
-	pktLength := int(pktLength64) // #nosec G115 -- pktLength64 is four hex digits, so it is at most 0xffff.
+	// ParseUint with bitSize 16 bounds pktLength64 at 0xffff, so the
+	// conversion is safe without a gosec suppression, and the two parsers of
+	// the same prefix match line for line.
+	pktLength := int(pktLength64)
 
 	if pktLength < 4 {
 		// Special case: magic empty packet 0000, 0001, 0002 or 0003.
