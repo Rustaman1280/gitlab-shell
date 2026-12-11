@@ -153,6 +153,24 @@ version_at() {
   git show "$1:VERSION" | tr -d '[:space:]'
 }
 
+## Prints the full reference (<project path>!<iid>) of the merge request in a
+## "See merge request <reference>" line, or nothing if the line has another
+## format. <reference> is a URL, a full reference, or a bare !iid in this
+## project. Security fixes merge from the security repository, so the project
+## can differ from CI_PROJECT_PATH.
+merge_request_reference() {
+  local line="$1"
+  local url_pattern='^See merge request https?://[^/]+/(.+)/-/merge_requests/([0-9]+)[[:space:]]*$'
+  local full_pattern='^See merge request ([^[:space:]!]+)!([0-9]+)[[:space:]]*$'
+  local short_pattern='^See merge request !([0-9]+)[[:space:]]*$'
+
+  if [[ "$line" =~ $url_pattern || "$line" =~ $full_pattern ]]; then
+    echo "${BASH_REMATCH[1]}!${BASH_REMATCH[2]}"
+  elif [[ "$line" =~ $short_pattern ]]; then
+    echo "${CI_PROJECT_PATH}!${BASH_REMATCH[1]}"
+  fi
+}
+
 ## Prints the CHANGELOG entries for the merge requests merged in the range.
 ##
 ## Every merge to the default branch creates a merge commit from the project's
@@ -169,15 +187,15 @@ version_at() {
 ## instead of being dropped from the CHANGELOG, for example if the template
 ## changes.
 changelog_entries() {
-  local range="$1" sha message title iid
+  local range="$1" sha message title reference
 
   for sha in $(git log --first-parent --merges --format='%H' "$range"); do
     message="$(git log -1 --format='%B' "$sha")"
     title="$(sed -n '3p' <<<"$message")"
-    iid="$(sed -nE 's/^See merge request .*(!|merge_requests\/)([0-9]+).*$/\2/p' <<<"$message" | tail -n1)"
+    reference="$(merge_request_reference "$(sed -n '/^See merge request /p' <<<"$message" | tail -n1)")"
 
     if ! [[ "$(sed -n '1p' <<<"$message")" =~ ^Merge\ branch\ \'.+\'\ into\ \'.+\'$ &&
-      -z "$(sed -n '2p' <<<"$message")" && -n "$title" && -n "$iid" ]]; then
+      -z "$(sed -n '2p' <<<"$message")" && -n "$title" && -n "$reference" ]]; then
       fail "Merge commit ${sha} doesn't match the expected merge commit template," \
         "so its merge request can't be added to the CHANGELOG. Check the project's merge commit template," \
         "or write the CHANGELOG entry by hand."
@@ -188,7 +206,10 @@ changelog_entries() {
       continue
     fi
 
-    echo "- ${title} !${iid}"
+    # Use the full reference: the entries are copied into the release notes
+    # and the Renovate merge request in gitlab-org/gitlab, where a bare !iid
+    # links to that project's merge request.
+    echo "- ${title} ${reference}"
   done
 }
 
