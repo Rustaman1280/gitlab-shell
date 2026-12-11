@@ -188,7 +188,10 @@ changelog_entries() {
       continue
     fi
 
-    echo "- ${title} !${iid}"
+    # Use the full reference: the entries are copied into the release notes
+    # and the Renovate merge request in gitlab-org/gitlab, where a bare !iid
+    # links to that project's merge request.
+    echo "- ${title} ${CI_PROJECT_PATH}!${iid}"
   done
 }
 
