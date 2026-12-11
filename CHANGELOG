@@ -1,3 +1,27 @@
+v14.63.0
+
+- Bump x/crypto to v0.60.0 and Go 1.27 for ML-DSA SSH keys !1699
+- Update gitaly/v19 to v19.6.3 !1702
+- duo: Allow the Go module proxy in Duo sessions !1693
+- Update module github.com/golang-jwt/jwt/v5 to v5.4.0 !1704
+- Add the Software Factory configuration layer !1701
+- Remove the unused api_endpoints field from Geo custom actions !1691
+- Update module gitlab.com/gitlab-org/labkit to v1.66.0 !1690
+- Reject unrecognized kex, cipher and MAC names at startup !1556
+- fix: surface 429 responses from the internal API !1678
+- Update module github.com/mattn/go-shellwords to v1.0.17 !1687
+- Update module gitlab.com/gitlab-org/labkit to v1.65.5 !1683
+- fix: Exclude NotFound missing-object sessions from the error SLI !1684
+- Include request context in "parsing failed" errors !1664
+- fix: forward push options on Geo delete-only pushes !1677
+- fix: preserve pack data in Geo receive-pack requests !1676
+- go: Update module gitlab.com/gitlab-org/labkit/v2 to v2.72.1 !1658
+- Remove unused top-level RetryConfig from access verifier response !1674
+- refactor: move shallow pkt-line detection into pktline !1675
+- fix: support SHA256 Geo delete-only pushes !1670
+- Add Caproni edit mode for gitlab-sshd !1665
+- Read Gitaly retry config from the gitaly payload !1642
+
 v14.62.0
 
 - Keep Cells SSH pack requests alive with body framing !1663
