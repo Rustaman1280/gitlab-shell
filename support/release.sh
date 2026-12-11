@@ -317,22 +317,31 @@ cmd_prepare() {
     glab_release api --method POST "projects/${CI_PROJECT_ID}/repository/commits" \
       --header "Content-Type: application/json" --input - >/dev/null
 
-  local mr_args=(
-    --repo "$CI_PROJECT_PATH"
-    --source-branch "$branch"
-    --target-branch "$CI_DEFAULT_BRANCH"
-    --title "Release ${tag}"
-    --description "Prepares for the ${tag}"$'\n\n'"${entries}"
-    --label "$RELEASE_LABELS"
-    --remove-source-branch
-    --squash-before-merge
-    --yes
-  )
-  if [[ -n "${GITLAB_USER_LOGIN:-}" ]]; then
-    mr_args+=(--assignee "$GITLAB_USER_LOGIN")
-  fi
+  # Use the API rather than `glab mr create`: it resolves the repository from
+  # the git remotes even with --repo, and fails in CI when `origin` points to
+  # the CI gateway host instead of the GitLab host.
+  local mr_url
+  mr_url="$(jq -n \
+    --arg source_branch "$branch" \
+    --arg target_branch "$CI_DEFAULT_BRANCH" \
+    --arg title "Release ${tag}" \
+    --arg description "Prepares for the ${tag}"$'\n\n'"${entries}" \
+    --arg labels "$RELEASE_LABELS" \
+    --arg assignee_id "${GITLAB_USER_ID:-}" \
+    '{
+      source_branch: $source_branch,
+      target_branch: $target_branch,
+      title: $title,
+      description: $description,
+      labels: $labels,
+      remove_source_branch: true,
+      squash: true
+    } + (if $assignee_id != "" then { assignee_id: ($assignee_id | tonumber) } else {} end)' |
+    glab_release api --method POST "projects/${CI_PROJECT_ID}/merge_requests" \
+      --header "Content-Type: application/json" --input - |
+    jq -r '.web_url')"
 
-  glab_release mr create "${mr_args[@]}"
+  log "Created release merge request: ${mr_url}"
 }
 
 cmd_tag() {
