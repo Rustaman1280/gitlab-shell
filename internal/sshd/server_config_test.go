@@ -2,13 +2,13 @@ package sshd
 
 import (
 	"context"
-	"crypto/dsa" //nolint:staticcheck // SA1019: Intentionally using deprecated DSA for testing rejection
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +28,14 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/testhelper"
 	"gitlab.com/gitlab-org/labkit/v2/fips"
 	"gitlab.com/gitlab-org/labkit/v2/fips/sshalgo"
+	"gitlab.com/gitlab-org/labkit/v2/log"
+)
+
+// Public key algorithm names that x/crypto v0.60.0 does not support.
+const (
+	unknownPubKeyAlgo        = "rsa-sha2-999"
+	keyAlgoDSA               = "ssh-dss"
+	droppedPubKeyAlgoWarning = "ignoring unsupported public key authentication algorithm"
 )
 
 const (
@@ -121,23 +129,18 @@ func TestNewServerConfigLoadsTrustedCAKeys(t *testing.T) {
 	require.Len(t, cfg.trustedUserCAKeySet, 1)
 }
 
-func TestNewServerConfig_RejectsUnsupportedPublicKeyAlgorithm(t *testing.T) {
+// newTestServerConfig builds a serverConfig through newServerConfig, so the
+// startup checks run, with a host key and the given server settings.
+func newTestServerConfig(t *testing.T, srvCfg config.ServerConfig) *serverConfig {
+	t.Helper()
+
 	testRoot := testhelper.PrepareTestRootDir(t)
+	srvCfg.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
 
-	srvCfg := config.ServerConfig{
-		Listen:                  localhostIP,
-		ConcurrentSessionsLimit: 1,
-		HostKeyFiles: []string{
-			path.Join(testRoot, "certs/valid/server.key"),
-		},
-		PublicKeyAlgorithms: []string{"ssh-ed25519", "rsa-sha2-999"},
-	}
+	cfg, err := newServerConfig(&config.Config{GitlabURL: localhostURL, User: testUser, Server: srvCfg})
+	require.NoError(t, err)
 
-	_, err := newServerConfig(
-		&config.Config{GitlabURL: localhostURL, User: testUser, Server: srvCfg},
-	)
-
-	require.EqualError(t, err, `unsupported public key authentication algorithm in public_key_algorithms: "rsa-sha2-999"`)
+	return cfg
 }
 
 func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
@@ -151,7 +154,7 @@ func TestNewServerConfig_AcceptsSupportedPublicKeyAlgorithms(t *testing.T) {
 		},
 		// One current and one insecure-but-still-accepted algorithm, matching what
 		// x/crypto lets NewServerConn use.
-		PublicKeyAlgorithms: []string{"rsa-sha2-512", "ssh-rsa"},
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSA},
 	}
 
 	_, err := newServerConfig(
@@ -198,6 +201,23 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 			desc:      "some cipher names are unrecognized",
 			server:    config.ServerConfig{Ciphers: []string{"aes128-ctr", "aes512-gcm@openssh.com"}},
 			warnMatch: []string{"ignoring unsupported cipher", "aes512-gcm@openssh.com"},
+		},
+		{
+			// x/crypto would fail every connection, so refuse to start.
+			desc:     "every configured public key name is unrecognized",
+			server:   config.ServerConfig{PublicKeyAlgorithms: []string{unknownPubKeyAlgo}},
+			errMatch: `public_key_algorithms (rejected: "rsa-sha2-999"`,
+		},
+		{
+			desc:      "some public key names are unrecognized",
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, unknownPubKeyAlgo}},
+			warnMatch: []string{droppedPubKeyAlgoWarning, unknownPubKeyAlgo},
+		},
+		{
+			// x/crypto v0.60.0 removed DSA. A list that still names it keeps working.
+			desc:      "ssh-dss is listed",
+			server:    config.ServerConfig{PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA}},
+			warnMatch: []string{droppedPubKeyAlgoWarning, keyAlgoDSA},
 		},
 		{
 			desc:   "empty list, meaning use the defaults",
@@ -251,6 +271,46 @@ func TestNewServerConfig_ValidatesAlgorithmLists(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPartlyUnsupportedPublicKeyAlgorithmsHandshake checks that a
+// public_key_algorithms list with unsupported names still lets clients log in.
+// filterPublicKeyAlgorithms warns about those names and leaves them out at
+// startup, so logins work with the names that are left. It also checks that
+// the server applies that narrowed list instead of the defaults, and logs it
+// at startup.
+func TestPartlyUnsupportedPublicKeyAlgorithmsHandshake(t *testing.T) {
+	buf := &syncBuffer{}
+	ctx := log.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(buf, nil)))
+
+	s, testRoot := setupServerWithContext(ctx, t, &config.Config{
+		Server: config.ServerConfig{
+			PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, unknownPubKeyAlgo},
+		},
+	})
+
+	dial := func(algorithm string) error {
+		clientCfg := clientConfig(t, testRoot)
+		key, err := os.ReadFile(path.Join(testRoot, "certs/client/key.pem"))
+		require.NoError(t, err)
+		signer, err := ssh.ParsePrivateKey(key)
+		require.NoError(t, err)
+		algoSigner, ok := signer.(ssh.AlgorithmSigner)
+		require.True(t, ok)
+		signer, err = ssh.NewSignerWithAlgorithms(algoSigner, []string{algorithm})
+		require.NoError(t, err)
+		clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+
+		client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}
+
+	require.NoError(t, dial(ssh.KeyAlgoRSASHA512))
+	require.ErrorContains(t, dial(ssh.KeyAlgoRSASHA256), "no common public key signature algorithm")
+	require.Contains(t, string(buf.Bytes()), `"supported_public_key_algorithms":["rsa-sha2-512"]`)
 }
 
 func TestNewServerConfig_FailsOnBadCAKeyFile(t *testing.T) {
@@ -327,11 +387,6 @@ func TestUserKeyHandling(t *testing.T) {
 			user:        "wrong-user",
 			key:         rsaPublicKey(t),
 			expectedErr: errors.New("unknown user"),
-		}, {
-			desc:        "prohibited dsa key",
-			user:        testUser,
-			key:         dsaPublicKey(t),
-			expectedErr: errors.New("DSA is prohibited"),
 		}, {
 			desc:        "API error",
 			user:        testUser,
@@ -417,7 +472,7 @@ func TestUserCertificateHandling(t *testing.T) {
 		}, {
 			desc:        "expired cert",
 			cert:        userCert(t, ssh.UserCert, time.Now().Add(-time.Hour)),
-			expectedErr: errors.New("ssh: cert has expired"),
+			expectedErr: errors.New(errCertExpired),
 		}, {
 			desc:        "API error",
 			cert:        userCert(t, ssh.UserCert, time.Now().Add(time.Hour)),
@@ -501,6 +556,92 @@ func TestFipsDefaultAlgorithms(t *testing.T) {
 	require.Equal(t, algorithms.Ciphers, sshServerConfig.Ciphers)
 }
 
+func TestFipsPublicKeyAlgorithms(t *testing.T) {
+	if !fips.Enabled() {
+		t.Skip()
+	}
+
+	// x/crypto accepts ssh-rsa, but the module refuses its SHA-1 signatures.
+	_, err := filterPublicKeyAlgorithms([]string{ssh.KeyAlgoRSA})
+	require.ErrorContains(t, err, "every configured algorithm was rejected")
+
+	// Security-key algorithms an admin lists keep working, as before.
+	srvCfg := newTestServerConfig(t, config.ServerConfig{
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519, ssh.KeyAlgoRSA},
+	})
+	require.Equal(t, []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
+}
+
+func TestFipsHostKeysOmitSSHRSA(t *testing.T) {
+	if !fips.Enabled() {
+		t.Skip()
+	}
+
+	caSigner, _ := createCAKeyPair(t)
+	restricted := restrictFIPSHostKeys([]ssh.Signer{caSigner})
+	require.Len(t, restricted, 1)
+
+	signer, ok := restricted[0].(ssh.MultiAlgorithmSigner)
+	require.True(t, ok)
+	require.Equal(t, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}, signer.Algorithms())
+}
+
+func TestConfiguredPublicKeyAlgorithmsDropUnsupported(t *testing.T) {
+	srvCfg := newTestServerConfig(t, config.ServerConfig{
+		PublicKeyAlgorithms: []string{ssh.KeyAlgoRSASHA512, keyAlgoDSA, ssh.KeyAlgoECDSA256},
+	})
+
+	require.Equal(t, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoECDSA256}, srvCfg.get(context.Background(), nil).PublicKeyAuthAlgorithms)
+}
+
+// TestSecurityKeyLogin logs in with security-key user keys through a running
+// server. ssh-audit can't see public key authentication algorithms, so this is
+// what checks that public_key_algorithms keeps security keys working when an
+// admin lists them, with and without FIPS.
+func TestSecurityKeyLogin(t *testing.T) {
+	testCases := []struct {
+		desc       string
+		algorithms []string
+		allowed    bool
+	}{
+		{
+			desc:       "listed",
+			algorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256},
+			allowed:    true,
+		},
+		{
+			desc:       "not listed",
+			algorithms: []string{ssh.KeyAlgoED25519},
+		},
+		{
+			// labkit's FIPS defaults leave security keys out.
+			desc:    "default",
+			allowed: !fips.Enabled(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			s, testRoot := setupServerWithConfig(t, &config.Config{
+				Server: config.ServerConfig{PublicKeyAlgorithms: tc.algorithms},
+			})
+
+			for _, keyType := range []string{ssh.KeyAlgoSKED25519, ssh.KeyAlgoSKECDSA256} {
+				clientCfg := clientConfig(t, testRoot)
+				clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(newSKSigner(t, keyType, skUserPresent))}
+
+				client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+				if !tc.allowed {
+					require.Error(t, err, keyType)
+					continue
+				}
+				require.NoError(t, err, keyType)
+				require.NoError(t, client.Close())
+			}
+		})
+	}
+}
+
 func TestNonFipsDefaultAlgorithms(t *testing.T) {
 	if fips.Enabled() {
 		t.Skip()
@@ -542,6 +683,7 @@ func TestCustomAlgorithms(t *testing.T) {
 				PublicKeyAlgorithms: customPublicKeyAlgorithms,
 			},
 		},
+		publicKeyAlgorithms: customPublicKeyAlgorithms,
 	}
 	sshServerConfig := srvCfg.get(context.Background(), nil)
 
@@ -613,21 +755,6 @@ func rsaPublicKey(t *testing.T) ssh.PublicKey {
 	return publicKey
 }
 
-//nolint:staticcheck // SA1019: Intentionally using deprecated DSA for testing rejection
-func dsaPublicKey(t *testing.T) ssh.PublicKey {
-	privateKey := new(dsa.PrivateKey)
-	params := new(dsa.Parameters)
-	require.NoError(t, dsa.GenerateParameters(params, rand.Reader, dsa.L1024N160))
-
-	privateKey.PublicKey.Parameters = *params
-	require.NoError(t, dsa.GenerateKey(privateKey, rand.Reader))
-
-	publicKey, err := ssh.NewPublicKey(&privateKey.PublicKey)
-	require.NoError(t, err)
-
-	return publicKey
-}
-
 func createCAKeyPair(t *testing.T) (ssh.Signer, ssh.PublicKey) {
 	caPrivKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -661,7 +788,7 @@ func userCertSignedByCAWithOptions(t *testing.T, caSigner ssh.Signer, certType u
 			CriticalOptions: criticalOptions,
 		},
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 
 	return cert
 }
@@ -864,7 +991,7 @@ func TestUserCertificateHandling_InstanceLevel(t *testing.T) {
 	dottedKeyIDCert := userCertSignedByCA(t, caSigner, ssh.UserCert, time.Now().Add(time.Hour), "jane.doe")
 	consecutiveSpecialsCert := userCertSignedByCA(t, caSigner, ssh.UserCert, time.Now().Add(time.Hour), "user..name")
 	sourceAddrCert := userCertSignedByCAWithOptions(t, caSigner, ssh.UserCert, time.Now().Add(time.Hour), testUser2, map[string]string{sourceAddressExt: "10.0.0.0/8,192.168.1.0/24"})
-	multiOptionsCert := userCertSignedByCAWithOptions(t, caSigner, ssh.UserCert, time.Now().Add(time.Hour), testUser2, map[string]string{sourceAddressExt: "10.0.0.1", "force-command": "/usr/bin/git"})
+	multiOptionsCert := userCertSignedByCAWithOptions(t, caSigner, ssh.UserCert, time.Now().Add(time.Hour), testUser2, map[string]string{sourceAddressExt: "10.0.0.1", forceCommandOption: "/usr/bin/git"})
 
 	srvCfg := config.ServerConfig{
 		Listen:                  localhostIP,
@@ -907,7 +1034,7 @@ func TestUserCertificateHandling_InstanceLevel(t *testing.T) {
 		{
 			desc:        "expired certificate",
 			cert:        expiredCert,
-			expectedErr: "ssh: cert has expired",
+			expectedErr: errCertExpired,
 		},
 		{
 			desc:        "wrong cert type (host cert)",
@@ -950,7 +1077,7 @@ func TestUserCertificateHandling_InstanceLevel(t *testing.T) {
 		{
 			desc:        "instance-level certificate with unsupported critical option is rejected",
 			cert:        multiOptionsCert,
-			expectedErr: `ssh: unsupported critical option "force-command" in certificate`,
+			expectedErr: errUnsupportedForceCommand,
 		},
 	}
 
@@ -1281,4 +1408,17 @@ func TestPublicKeyCallback_ForwardsClientAddressOnCertificateRejection(t *testin
 			require.Equal(t, tc.expectedIP, checkIP.Load())
 		})
 	}
+}
+
+// TestDSAKeysAreNotParsed checks that x/crypto refuses ssh-dss keys before
+// gitlab-sshd sees them, so handleUserKey needs no DSA check of its own.
+func TestDSAKeysAreNotParsed(t *testing.T) {
+	// An ssh-dss public key is its name followed by the p, q, g and y values.
+	blob := ssh.Marshal(struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{keyAlgoDSA, big.NewInt(23), big.NewInt(11), big.NewInt(4), big.NewInt(8)})
+
+	_, err := ssh.ParsePublicKey(blob)
+	require.EqualError(t, err, `ssh: unknown key algorithm: "ssh-dss"`)
 }

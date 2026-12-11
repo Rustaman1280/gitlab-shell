@@ -34,8 +34,8 @@ allow_larger_keys = false
 
 # host_key_sizes is intentionally omitted. The sizes are a property of the
 # throwaway keys the harness generates, not of the algorithm surface we care
-# about, and ssh-audit reports the RSA size as 0 against the FIPS (boringcrypto)
-# build, so pinning it is both irrelevant and environment-dependent.
+# about, and ssh-audit reported the RSA size as 0 against the old boringcrypto
+# FIPS build, so pinning it is both irrelevant and environment-dependent.
 
 # The host key types that must match exactly (order matters).
 host keys = rsa-sha2-256, rsa-sha2-512, ssh-rsa, ecdsa-sha2-nistp256, ssh-ed25519

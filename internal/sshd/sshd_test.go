@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +39,8 @@ import (
 const (
 	user              = "git"
 	disallowedProxyIP = "192.168.1.1"
+	testRootDir       = "/tmp"
+	testListenAddr    = "127.0.0.1:0"
 )
 
 var (
@@ -83,7 +86,7 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		KeyId:       "cert-user",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 	certSigner, err := ssh.NewCertSigner(cert, clientSigner)
 	require.NoError(t, err)
 
@@ -95,7 +98,7 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		KeyId:       "cert-user@example.com",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, groupCert.SignCert(rand.Reader, groupCASigner))
+	testhelper.SignCert(t, groupCert, groupCASigner)
 	groupCertSigner, err := ssh.NewCertSigner(groupCert, clientSigner)
 	require.NoError(t, err)
 
@@ -130,8 +133,8 @@ func TestGitAuditEventCertificateMetadata(t *testing.T) {
 		},
 	}
 
-	cfg := &config.Config{GitlabURL: testserver.StartSocketHTTPServer(t, requests), RootDir: "/tmp", User: user}
-	cfg.Server.Listen = "127.0.0.1:0"
+	cfg := &config.Config{GitlabURL: testserver.StartSocketHTTPServer(t, requests), RootDir: testRootDir, User: user}
+	cfg.Server.Listen = testListenAddr
 	cfg.Server.ConcurrentSessionsLimit = 1
 	cfg.Server.HostKeyFiles = []string{path.Join(testRoot, "certs/valid/server.key")}
 	cfg.Server.TrustedUserCAKeys = []string{caFile}
@@ -217,7 +220,7 @@ func TestRateLimitedCertificateSendsBanner(t *testing.T) {
 		KeyId:       "rate-limited",
 		ValidBefore: uint64(time.Now().Add(time.Hour).Unix()),
 	}
-	require.NoError(t, cert.SignCert(rand.Reader, caSigner))
+	testhelper.SignCert(t, cert, caSigner)
 	certSigner, err := ssh.NewCertSigner(cert, clientSigner)
 	require.NoError(t, err)
 
@@ -1012,9 +1015,9 @@ func setupServerWithContext(ctx context.Context, t *testing.T, cfg *config.Confi
 
 	// All things that don't need to be configurable in tests yet
 	cfg.GitlabURL = url
-	cfg.RootDir = "/tmp"
+	cfg.RootDir = testRootDir
 	cfg.User = user
-	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.Server.Listen = testListenAddr
 	if cfg.Server.ConcurrentSessionsLimit == 0 {
 		cfg.Server.ConcurrentSessionsLimit = 1
 	}
@@ -1063,4 +1066,81 @@ func holdSession(t *testing.T, c *ssh.Client) {
 
 func verifyStatus(t *testing.T, s *Server, st status) {
 	require.Eventually(t, func() bool { return s.getStatus() == st }, 2*time.Second, time.Millisecond)
+}
+
+// TestRejectedKeysCapAPILookups checks that one connection offering many unknown
+// keys triggers at most maxKeyLookups internal API lookups. x/crypto alone would
+// allow 12, because it doesn't count the first 6 rejected queries. A client can
+// still offer 6 keys.
+func TestRejectedKeysCapAPILookups(t *testing.T) {
+	newSigner := func() ssh.Signer {
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		signer, err := ssh.NewSignerFromKey(key)
+		require.NoError(t, err)
+		return signer
+	}
+	goodSigner := newSigner()
+	goodKey := base64.RawStdEncoding.EncodeToString(goodSigner.PublicKey().Marshal())
+
+	var lookups atomic.Int32
+	url := testserver.StartSocketHTTPServer(t, []testserver.TestRequestHandler{
+		{
+			Path: authorizedKeysAPIPath,
+			Handler: func(w http.ResponseWriter, r *http.Request) {
+				lookups.Add(1)
+				if r.URL.Query().Get("key") != goodKey {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				fmt.Fprint(w, `{"id": 1000, "key": "key"}`)
+			},
+		},
+	})
+
+	testRoot := testhelper.PrepareTestRootDir(t)
+	s, err := NewServer(&config.Config{
+		GitlabURL: url,
+		RootDir:   testRootDir,
+		User:      user,
+		Server: config.ServerConfig{
+			Listen:                  testListenAddr,
+			ConcurrentSessionsLimit: 1,
+			HostKeyFiles:            []string{path.Join(testRoot, "certs/valid/server.key")},
+		},
+	})
+	require.NoError(t, err)
+	go func() { s.ListenAndServe(context.Background()) }()
+	t.Cleanup(func() { s.Shutdown() })
+	verifyStatus(t, s, StatusReady)
+
+	dial := func(signers []ssh.Signer) error {
+		clientCfg := clientConfig(t, testRoot)
+		clientCfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signers...)}
+		client, err := ssh.Dial("tcp", s.Addr(), clientCfg)
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}
+
+	t.Run("only unknown keys", func(t *testing.T) {
+		lookups.Store(0)
+		var signers []ssh.Signer
+		for range 15 {
+			signers = append(signers, newSigner())
+		}
+
+		require.Error(t, dial(signers))
+		require.Equal(t, int32(maxKeyLookups), lookups.Load())
+	})
+
+	t.Run("valid key offered sixth", func(t *testing.T) {
+		var signers []ssh.Signer
+		for range maxKeyLookups - 1 {
+			signers = append(signers, newSigner())
+		}
+
+		require.NoError(t, dial(append(signers, goodSigner)))
+	})
 }

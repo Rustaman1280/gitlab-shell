@@ -156,8 +156,8 @@ func (s *Server) listen(ctx context.Context) error {
 		log.FromContext(ctx).InfoContext(ctx, "Proxy protocol is enabled")
 	}
 
-	if len(s.serverConfig.cfg.Server.PublicKeyAlgorithms) > 0 {
-		ctx = log.AppendFields(ctx, slog.Any("supported_public_key_algorithms", s.serverConfig.cfg.Server.PublicKeyAlgorithms))
+	if len(s.serverConfig.publicKeyAlgorithms) > 0 {
+		ctx = log.AppendFields(ctx, slog.Any("supported_public_key_algorithms", s.serverConfig.publicKeyAlgorithms))
 	}
 
 	log.FromContext(ctx).InfoContext(ctx, "Listening for SSH connections")

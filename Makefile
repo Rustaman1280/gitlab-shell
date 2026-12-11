@@ -34,9 +34,7 @@ SSH_AUDIT_FILE := ${SSH_AUDIT_DIR}/ssh-audit.py
 
 # ssh-audit policy to check against / regenerate. Override for the FIPS build.
 SSH_AUDIT_POLICY ?= support/ssh-audit/gitlab-sshd.policy
-# Host key types gitlab-sshd is configured with during the audit. ED25519 keys
-# are not usable under the FIPS module (rejected at load time), so the FIPS job
-# overrides this to "rsa ecdsa".
+# Host key types gitlab-sshd is configured with during the audit.
 SSH_AUDIT_HOST_KEY_TYPES ?= rsa ecdsa ed25519
 
 export GOFLAGS := -mod=readonly
@@ -44,22 +42,15 @@ export GOFLAGS := -mod=readonly
 ifeq (${FIPS_MODE}, 1)
     GO_TAGS += fips
 
-    # If the golang-fips compiler is built with CGO_ENABLED=0, this needs to be
-    # explicitly switched on.
+    # Keep cgo on so FIPS builds still include GSSAPI support.
     export CGO_ENABLED=1
 
-    # The Go Cryptographic Module (GOFIPS140, Go 1.24+) is mutually exclusive
-    # with GOEXPERIMENT=boringcrypto. Toolchains that select the native module
-    # report its version via "go env GOFIPS140"; legacy golang-fips toolchains
-    # report "off" (or empty on Go < 1.24) and still require boringcrypto.
-    GOFIPS140_MODULE := $(shell go env GOFIPS140 2>/dev/null)
-    ifeq ($(filter-out off,$(GOFIPS140_MODULE)),)
-        # Go 1.19 now requires GOEXPERIMENT=boringcrypto for FIPS compilation.
-        # See https://github.com/golang/go/issues/51940 for more details.
-        BORINGCRYPTO_SUPPORT := $(shell GOEXPERIMENT=boringcrypto go version > /dev/null 2>&1; echo $$?)
-        ifeq ($(BORINGCRYPTO_SUPPORT), 0)
-            export GOEXPERIMENT=boringcrypto
-        endif
+    # FIPS builds use the Go Cryptographic Module. Keep the module version the
+    # environment or the toolchain's go.env selects, as CNG's does, and default
+    # to the CMVP-certified v1.0.0 otherwise. Omnibus and CNG no longer build
+    # with golang-fips and GOEXPERIMENT=boringcrypto.
+    ifeq ($(filter-out off,$(shell go env GOFIPS140 2>/dev/null)),)
+        export GOFIPS140 := v1.0.0
     endif
 endif
 

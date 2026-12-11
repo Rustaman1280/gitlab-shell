@@ -4,6 +4,7 @@ package sshd
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -40,6 +41,7 @@ type serverConfig struct {
 	hostKeys              []ssh.Signer
 	hostKeyToCertMap      map[string]*ssh.Certificate
 	trustedUserCAKeySet   map[string]struct{}
+	publicKeyAlgorithms   []string
 	authorizedKeysClient  *authorizedkeys.Client
 	authorizedCertsClient *authorizedcerts.Client
 }
@@ -63,6 +65,28 @@ func parseHostKeys(keyFiles []string) []ssh.Signer {
 	}
 
 	return hostKeys
+}
+
+// restrictFIPSHostKeys narrows each host key to the signature algorithms a FIPS
+// server may offer. x/crypto advertises ssh-rsa for an RSA host key, but the
+// module refuses SHA-1 signatures, so a client that only offers ssh-rsa would
+// negotiate it and then lose the connection. With ssh-rsa removed, that client
+// gets a clear "no matching host key type" error instead. Keys with no approved
+// algorithm, such as security-key host keys, are skipped.
+func restrictFIPSHostKeys(hostKeys []ssh.Signer) []ssh.Signer {
+	restricted := make([]ssh.Signer, 0, len(hostKeys))
+	for _, key := range hostKeys {
+		signer, err := sshalgo.HostKeySigner(key)
+		if err != nil {
+			slog.Default().Error("Failed to use host key in FIPS mode",
+				slog.String("ssh_key_type", key.PublicKey().Type()), log.ErrorMessage(err.Error()))
+			continue
+		}
+
+		restricted = append(restricted, signer)
+	}
+
+	return restricted
 }
 
 func parseHostCerts(hostKeys []ssh.Signer, certFiles []string) map[string]*ssh.Certificate {
@@ -160,7 +184,15 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 
 	hostKeyToCertMap := parseHostCerts(hostKeys, cfg.Server.HostCertFiles)
 
-	if err = validatePublicKeyAlgorithms(cfg.Server.PublicKeyAlgorithms); err != nil {
+	if fips.Enabled() {
+		hostKeys = restrictFIPSHostKeys(hostKeys)
+		if len(hostKeys) == 0 {
+			return nil, fmt.Errorf("no host keys could be loaded in FIPS mode, aborting")
+		}
+	}
+
+	publicKeyAlgorithms, err := filterPublicKeyAlgorithms(cfg.Server.PublicKeyAlgorithms)
+	if err != nil {
 		return nil, err
 	}
 
@@ -187,6 +219,7 @@ func newServerConfig(cfg *config.Config) (*serverConfig, error) {
 		hostKeys:              hostKeys,
 		hostKeyToCertMap:      hostKeyToCertMap,
 		trustedUserCAKeySet:   trustedUserCAKeySet,
+		publicKeyAlgorithms:   publicKeyAlgorithms,
 	}, nil
 }
 
@@ -222,11 +255,6 @@ func (s *serverConfig) handleUserKey(ctx context.Context, user string, key ssh.P
 	if user != s.cfg.User {
 		return nil, fmt.Errorf("unknown user")
 	}
-	//nolint:staticcheck // SA1019: Intentionally checking for deprecated DSA to reject it
-	if key.Type() == ssh.KeyAlgoDSA {
-		return nil, fmt.Errorf("DSA is prohibited")
-	}
-
 	res, err := s.authorizedKeysClient.GetByKey(ctx, base64.RawStdEncoding.EncodeToString(key.Marshal()))
 	if err != nil {
 		return nil, err
@@ -301,6 +329,80 @@ func grantCertificate(ctx context.Context, cert *ssh.Certificate, params certifi
 	return buildCertPermissions(cert, extensions)
 }
 
+// maxKeyLookups caps public key checks per connection, and so the internal API
+// lookups they make. Since v0.59.0, x/crypto doesn't count the first
+// MaxAuthTries rejected public key queries as failures, so one connection
+// could otherwise make 12 lookups with the default of 6. Capping
+// here instead of lowering MaxAuthTries keeps 6 tries for clients that sign
+// each key without asking first, such as Paramiko.
+const maxKeyLookups = 6
+
+var errTooManyKeyLookups = errors.New("too many public key lookups")
+
+// source-address is enforced later by crypto/ssh's serverAuthenticate from the
+// permissions we propagate, so it must be accepted here. CertChecker.Authenticate
+// adds it implicitly, but we call CheckCert directly, so we list it ourselves.
+var supportedCriticalOptions = []string{"source-address"}
+
+// checkCert validates a user certificate. A certificate with principals goes
+// through CheckCert unchanged. Since x/crypto v0.59.0, CheckCert also rejects a
+// certificate with no principals. gitlab-sshd has always accepted those for any
+// user, and the docs tell users to sign without -n, so we run the same checks
+// ourselves and skip only the principal check.
+//
+// The checks below are mostly copied from upstream CheckCert:
+// https://github.com/golang/crypto/blob/v0.60.0/ssh/certs.go#L423-L468
+// TestCheckCertTracksUpstream fails when that code changes, and
+// TestCheckCertMatchesUpstream compares the results of both. This copy can go
+// once upstream lets callers replace the principal check:
+// https://github.com/golang/go/issues/83885
+func checkCert(user string, cert *ssh.Certificate, now time.Time) error {
+	if len(cert.ValidPrincipals) > 0 {
+		checker := &ssh.CertChecker{
+			SupportedCriticalOptions: supportedCriticalOptions,
+			Clock:                    func() time.Time { return now },
+		}
+		return checker.CheckCert(user, cert)
+	}
+
+	for opt := range cert.CriticalOptions {
+		if !slices.Contains(supportedCriticalOptions, opt) {
+			return fmt.Errorf("ssh: unsupported critical option %q in certificate", opt)
+		}
+	}
+
+	// The int64 conversions mirror CheckCert: values past MaxInt64 turn negative
+	// and are rejected below.
+	unixNow := now.Unix()
+	//nolint:gosec // G115: overflow is checked by after < 0
+	if after := int64(cert.ValidAfter); after < 0 || unixNow < after {
+		return fmt.Errorf("ssh: cert is not yet valid")
+	}
+	//nolint:gosec // G115: overflow is checked by before < 0
+	if before := int64(cert.ValidBefore); cert.ValidBefore != uint64(ssh.CertTimeInfinity) && (unixNow >= before || before < 0) {
+		return fmt.Errorf("ssh: cert has expired")
+	}
+
+	if err := verifyCertSignature(cert); err != nil {
+		return fmt.Errorf("ssh: certificate signature does not verify")
+	}
+
+	return nil
+}
+
+// certBytesForSigning mirrors the unexported Certificate.bytesForSigning in
+// x/crypto: the wire format without the trailing signature.
+func certBytesForSigning(cert *ssh.Certificate) []byte {
+	c := *cert
+	c.Signature = nil
+	out := c.Marshal()
+	// Drop the trailing signature length.
+	return out[:len(out)-4]
+}
+
+// handleUserCertificate does the checks in x/crypto's CertChecker.Authenticate:
+// the certificate type, the CA, and checkCert with source-address allowed.
+// TestCheckCertTracksUpstream fails when Authenticate changes upstream.
 func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAddr string, cert *ssh.Certificate) (*ssh.Permissions, error) {
 	caFingerprint := ssh.FingerprintSHA256(cert.SignatureKey)
 
@@ -318,14 +420,7 @@ func (s *serverConfig) handleUserCertificate(ctx context.Context, user, remoteAd
 		return nil, fmt.Errorf("handleUserCertificate: cert has type %d", cert.CertType)
 	}
 
-	// source-address is enforced later by crypto/ssh's serverAuthenticate from
-	// the permissions we propagate, so CheckCert must accept it as a supported
-	// critical option. CertChecker.Authenticate adds it implicitly, but we call
-	// CheckCert directly, so we list it ourselves.
-	certChecker := &ssh.CertChecker{
-		SupportedCriticalOptions: []string{"source-address"},
-	}
-	if err := certChecker.CheckCert(user, cert); err != nil {
+	if err := checkCert(user, cert, time.Now()); err != nil {
 		log.FromContext(ctx).WarnContext(ctx, "certificate rejected: validity check failed",
 			log.ErrorMessage(err.Error()))
 		return nil, err
@@ -423,7 +518,22 @@ func (s *serverConfig) resolveCertificateViaAPI(ctx context.Context, cert *ssh.C
 // (or certificate) against the internal API and reports the outcome to the
 // connection's outcome (if non-nil) so the connection-level SLI can be emitted.
 func (s *serverConfig) publicKeyCallback(parentCtx context.Context, outcome *connOutcome) func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+	// get runs once per connection, and x/crypto calls the callback from a
+	// single auth loop, so this counts per connection and needs no lock.
+	lookups := 0
+
 	return func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		if lookups >= maxKeyLookups {
+			log.FromContext(parentCtx).WarnContext(parentCtx, "public key authentication rejected: too many keys offered",
+				slog.Int("max_key_lookups", maxKeyLookups))
+			if outcome != nil {
+				outcome.observeAuth(errTooManyKeyLookups)
+			}
+
+			return nil, errTooManyKeyLookups
+		}
+		lookups++
+
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		defer cancel()
 		log.FromContext(ctx).InfoContext(ctx, "public key authentication", slog.String("ssh_key_type", key.Type()))
@@ -492,9 +602,8 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 	// Only set this for FIPS because by default to preserve backwards compatibility
 	// for previous versions that support both secure and insecure defaults.
 	if fips.Enabled() {
-		// This can be dropped once https://github.com/golang-fips/go/issues/316 is supported.
-		// We need to constrain the list of supported algorithms for FIPS because
-		// ED25519 algorithms cause gitlab-sshd to panic.
+		// labkit's sshalgo drops the algorithms that are not FIPS-approved, such
+		// as ChaCha20-Poly1305 and the X25519 key exchanges.
 		//
 		// Right now we use sshalgo.DefaultAlgorithms() instead of sshalgo.SupportedAlgorithms()
 		// to preserve backwards compatibility with clients that are not configured properly.
@@ -523,25 +632,55 @@ func (s *serverConfig) get(parentCtx context.Context, outcome *connOutcome) *ssh
 	return sshCfg
 }
 
-// validatePublicKeyAlgorithms rejects unsupported entries at startup. x/crypto only
-// checks PublicKeyAuthAlgorithms in NewServerConn, so a typo would otherwise let the
-// server start and then fail every connection.
-func validatePublicKeyAlgorithms(algorithms []string) error {
-	supported := ssh.SupportedAlgorithms().PublicKeyAuths
-	insecure := ssh.InsecureAlgorithms().PublicKeyAuths
-
-	for _, algo := range algorithms {
-		if !slices.Contains(supported, algo) && !slices.Contains(insecure, algo) {
-			return fmt.Errorf("unsupported public key authentication algorithm in public_key_algorithms: %q", algo)
-		}
+// filterPublicKeyAlgorithms checks public_key_algorithms at startup and returns
+// the list the server applies. Since v0.59.0, x/crypto's NewServerConn drops
+// names it does not support and fails only when none is left, which would fail
+// every connection. Refuse to start in that case, and otherwise warn about each
+// dropped name and leave it out, as validateAlgorithmLists does. A name this
+// build lacks, such as ML-DSA on Go 1.26 or with GOFIPS140=v1.0.0, or ssh-dss
+// since v0.60.0, then only logs a warning. Leaving the names out matters for
+// ssh-rsa under FIPS, which x/crypto would keep.
+func filterPublicKeyAlgorithms(algorithms []string) ([]string, error) {
+	if len(algorithms) == 0 {
+		return nil, nil
 	}
 
-	return nil
+	available := availablePublicKeyAlgorithms()
+	dropped := unsupportedAlgorithms(algorithms, available)
+
+	if len(dropped) == len(algorithms) {
+		return nil, fmt.Errorf("every configured algorithm was rejected%s, so every connection would fail: public_key_algorithms (rejected: %s; available: %s)",
+			fipsHint(), quoteList(dropped), quoteList(available))
+	}
+
+	warnDroppedAlgorithms("public_key_algorithms", "public key authentication algorithm", dropped)
+
+	return slices.DeleteFunc(slices.Clone(algorithms), func(algo string) bool {
+		return slices.Contains(dropped, algo)
+	}), nil
 }
 
+// availablePublicKeyAlgorithms returns the public key algorithms gitlab-sshd
+// accepts in public_key_algorithms. Under FIPS it leaves out x/crypto's
+// insecure list, which is only ssh-rsa: x/crypto still accepts it, but the
+// module refuses its SHA-1 signatures, so every RSA login would fail.
+// Security-key algorithms stay available when an admin lists them, since the
+// server only verifies their signatures, and does so inside the module.
+func availablePublicKeyAlgorithms() []string {
+	supported := ssh.SupportedAlgorithms().PublicKeyAuths
+	if fips.Enabled() {
+		return supported
+	}
+
+	return slices.Concat(supported, ssh.InsecureAlgorithms().PublicKeyAuths)
+}
+
+// configurePublicKeyAlgorithms applies the list filterPublicKeyAlgorithms
+// returned at startup. x/crypto clones it for each connection, so it can be
+// shared.
 func (s *serverConfig) configurePublicKeyAlgorithms(sshCfg *ssh.ServerConfig) {
-	if len(s.cfg.Server.PublicKeyAlgorithms) > 0 {
-		sshCfg.PublicKeyAuthAlgorithms = s.cfg.Server.PublicKeyAlgorithms
+	if len(s.publicKeyAlgorithms) > 0 {
+		sshCfg.PublicKeyAuthAlgorithms = s.publicKeyAlgorithms
 	}
 }
 

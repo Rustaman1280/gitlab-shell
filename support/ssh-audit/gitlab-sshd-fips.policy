@@ -7,20 +7,21 @@
 # disappearing after a dependency bump fails the pipeline instead of shipping
 # unnoticed.
 #
-# Compared with the non-FIPS policy, the FIPS build (labkit v2 fips/sshalgo)
-# excludes the non-approved algorithms: ChaCha20-Poly1305, the X25519
-# curve25519 key exchanges and their libssh alias, and ML-KEM768/X25519. The
-# SHA-1 algorithms (hmac-sha1, hmac-sha1-96, diffie-hellman-group14-sha1) are
-# still FIPS-approved and offered by default. The ed25519 host key is omitted
-# because ED25519 keys are not usable under the FIPS crypto module (they are
-# rejected at load time).
+# The FIPS build uses the Go Cryptographic Module (GOFIPS140=v1.0.0). Compared
+# with the non-FIPS policy, labkit v2 fips/sshalgo excludes ChaCha20-Poly1305
+# and the X25519 curve25519 key exchanges and their libssh alias. It keeps
+# ML-KEM768/X25519, which is offered only on the Go Cryptographic Module. In
+# this mode x/crypto does not implement finite-field Diffie-Hellman
+# (diffie-hellman-group14-*) or HMAC-SHA-1 (hmac-sha1, hmac-sha1-96), so
+# neither is offered. Ed25519 is approved in FIPS 186-5 and runs inside the
+# module, so the ed25519 host key is offered. The RSA host key offers only
+# rsa-sha2-256 and rsa-sha2-512, because the module refuses ssh-rsa's SHA-1
+# signatures.
 # See https://gitlab.com/gitlab-org/labkit/-/merge_requests/608.
 #
-# Regenerate after an intentional algorithm change with (in a FIPS build
-# environment, e.g. the CI FIPS image):
+# Regenerate after an intentional algorithm change with:
 #   make ssh-audit-generate-policy FIPS_MODE=1 \
-#     SSH_AUDIT_POLICY=support/ssh-audit/gitlab-sshd-fips.policy \
-#     SSH_AUDIT_HOST_KEY_TYPES="rsa ecdsa"
+#     SSH_AUDIT_POLICY=support/ssh-audit/gitlab-sshd-fips.policy
 # See support/ssh-audit/README.md for details.
 #
 
@@ -47,17 +48,17 @@ allow_larger_keys = false
 
 # host_key_sizes is intentionally omitted. The sizes are a property of the
 # throwaway keys the harness generates, not of the algorithm surface we care
-# about, and ssh-audit reports the RSA size as 0 against the FIPS (boringcrypto)
-# build, so pinning it is both irrelevant and environment-dependent.
+# about, and ssh-audit reported the RSA size as 0 against the old boringcrypto
+# FIPS build, so pinning it is both irrelevant and environment-dependent.
 
 # The host key types that must match exactly (order matters).
-host keys = rsa-sha2-256, rsa-sha2-512, ssh-rsa, ecdsa-sha2-nistp256
+host keys = rsa-sha2-256, rsa-sha2-512, ecdsa-sha2-nistp256, ssh-ed25519
 
 # The key exchange algorithms that must match exactly (order matters).
-key exchanges = ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521, diffie-hellman-group14-sha256, diffie-hellman-group14-sha1, kex-strict-s-v00@openssh.com
+key exchanges = mlkem768x25519-sha256, ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521, kex-strict-s-v00@openssh.com
 
 # The ciphers that must match exactly (order matters).
 ciphers = aes128-gcm@openssh.com, aes256-gcm@openssh.com, aes128-ctr, aes192-ctr, aes256-ctr
 
 # The MACs that must match exactly (order matters).
-macs = hmac-sha2-256-etm@openssh.com, hmac-sha2-512-etm@openssh.com, hmac-sha2-256, hmac-sha2-512, hmac-sha1, hmac-sha1-96
+macs = hmac-sha2-256-etm@openssh.com, hmac-sha2-512-etm@openssh.com, hmac-sha2-256, hmac-sha2-512
