@@ -9,8 +9,9 @@
 # between FIPS and non-FIPS builds). This is what lets the policy catch an
 # algorithm silently appearing or disappearing after a dependency bump.
 #
-# Requires python3 (to run ssh-audit and pick a free port) and ssh-keygen (to
-# generate throwaway host keys).
+# Requires python3 (to run ssh-audit and pick a free port) and go (to build
+# support/ssh-audit/keygen, which generates throwaway host keys, including
+# ML-DSA keys that no CI image's ssh-keygen can make).
 #
 # Usage:
 #   support/ssh-audit/run.sh <check|make-policy> <policy-file>
@@ -19,7 +20,7 @@
 #   SSH_AUDIT                 Path to ssh-audit.py (run via python3). If unset,
 #                             an `ssh-audit` executable on PATH is used.
 #   SSH_AUDIT_HOST_KEY_TYPES  Space-separated host key types to generate.
-#                             Defaults to "rsa ecdsa ed25519".
+#                             Defaults to "rsa ecdsa ed25519 mldsa44-ed25519".
 #   GITLAB_SSHD_BIN           Path to the gitlab-sshd binary. Defaults to
 #                             bin/gitlab-sshd in the repository root.
 set -euo pipefail
@@ -47,10 +48,10 @@ esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SSHD_BIN="${GITLAB_SSHD_BIN:-$ROOT_DIR/bin/gitlab-sshd}"
-HOST_KEY_TYPES="${SSH_AUDIT_HOST_KEY_TYPES:-rsa ecdsa ed25519}"
+HOST_KEY_TYPES="${SSH_AUDIT_HOST_KEY_TYPES:-rsa ecdsa ed25519 mldsa44-ed25519}"
 
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required" >&2; exit 1; }
-command -v ssh-keygen >/dev/null 2>&1 || { echo "error: ssh-keygen is required" >&2; exit 1; }
+command -v go >/dev/null 2>&1 || { echo "error: go is required" >&2; exit 1; }
 
 if [[ -n "${SSH_AUDIT:-}" ]]; then
   SSH_AUDIT_CMD=(python3 "$SSH_AUDIT")
@@ -78,15 +79,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+(cd "$ROOT_DIR" && go build -o "$WORKDIR/keygen" ./support/ssh-audit/keygen)
+
 host_key_lines=()
 for type in $HOST_KEY_TYPES; do
   key_file="$WORKDIR/ssh_host_${type}_key"
-  case "$type" in
-    rsa)     ssh-keygen -q -t rsa -b 4096 -N '' -f "$key_file" ;;
-    ecdsa)   ssh-keygen -q -t ecdsa -b 256 -N '' -f "$key_file" ;;
-    ed25519) ssh-keygen -q -t ed25519 -N '' -f "$key_file" ;;
-    *) echo "error: unsupported host key type '$type'" >&2; exit 1 ;;
-  esac
+  "$WORKDIR/keygen" "$type" "$key_file"
   host_key_lines+=("    - \"$key_file\"")
 done
 

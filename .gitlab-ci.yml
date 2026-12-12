@@ -240,9 +240,9 @@ ssh-audit:fips:
     FIPS_MODE: 1
     SSH_AUDIT_POLICY: support/ssh-audit/gitlab-sshd-fips.policy
   before_script:
-    # The FIPS UBI image ships neither ssh-keygen (from openssh) nor python3,
-    # both of which the ssh-audit harness needs.
-    - dnf install -y openssh python3
+    # The FIPS UBI image does not ship python3, which the ssh-audit harness
+    # needs.
+    - dnf install -y python3
 
 check_gitaly_version:
   stage: lint

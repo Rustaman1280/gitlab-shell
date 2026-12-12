@@ -35,7 +35,7 @@ SSH_AUDIT_FILE := ${SSH_AUDIT_DIR}/ssh-audit.py
 # ssh-audit policy to check against / regenerate. Override for the FIPS build.
 SSH_AUDIT_POLICY ?= support/ssh-audit/gitlab-sshd.policy
 # Host key types gitlab-sshd is configured with during the audit.
-SSH_AUDIT_HOST_KEY_TYPES ?= rsa ecdsa ed25519
+SSH_AUDIT_HOST_KEY_TYPES ?= rsa ecdsa ed25519 mldsa44-ed25519
 
 export GOFLAGS := -mod=readonly
 
