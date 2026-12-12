@@ -178,6 +178,23 @@ tests:fips:
   script:
     - make test_fancy
 
+# FIPS_MODE=1 defaults to v1.26.0, so tests:fips never builds with the
+# fips140v1.0 tag. Check that a build selecting v1.0.0 still leaves out
+# ML-DSA. The grep fails the job if the test did not run, for example
+# because the tag was missing.
+tests:fips:v1.0.0:
+  image: ${FIPS_IMAGE}
+  extends:
+    - .cached-job
+  needs: ["modules:download"]
+  rules: !reference [".rules:go-changes", rules]
+  variables:
+    GOFIPS140: v1.0.0
+  script:
+    - go version
+    - go test -count=1 -tags fips -v -run '^TestMLDSAUnavailableInFIPS140v1$' ./internal/sshd/ 2>&1 | tee test.log
+    - "grep -q -- '--- PASS: TestMLDSAUnavailableInFIPS140v1' test.log"
+
 race:
   extends:
     - .cached-go-job
