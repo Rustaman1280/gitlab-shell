@@ -34,6 +34,8 @@ const (
 // ErrCafileNotFound indicates that the specified CA file was not found
 var ErrCafileNotFound = errors.New("cafile not found")
 
+var systemCertPool = x509.SystemCertPool
+
 // The 429 opt-out is carried per request in the context: WithHost shallow
 // copies share one retryablehttp.Client, so per-request client settings would race.
 type noRetryOnTooManyRequestsKey struct{}
@@ -248,7 +250,7 @@ func buildSocketTransport(gitlabURL, gitlabRelativeURLRoot string) (*http.Transp
 }
 
 func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, string, error) {
-	certPool, err := x509.SystemCertPool()
+	certPool, err := systemCertPool()
 	if err != nil {
 		certPool = x509.NewCertPool()
 	}
@@ -267,6 +269,12 @@ func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, 
 			addCertToPool(certPool, filepath.Join(hcc.caPath, fi.Name()))
 		}
 	}
+
+	// Equal to a new pool means no CA file or CA path added a certificate.
+	if err != nil && certPool.Equal(x509.NewCertPool()) {
+		return nil, "", err
+	}
+
 	tlsConfig := &tls.Config{
 		RootCAs:    certPool,
 		MinVersion: tls.VersionTLS12,
@@ -284,7 +292,7 @@ func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, 
 		TLSClientConfig: tlsConfig,
 	}
 
-	return transport, gitlabURL, err
+	return transport, gitlabURL, nil
 }
 
 func addCertToPool(certPool *x509.CertPool, fileName string) {

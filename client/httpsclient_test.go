@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +24,7 @@ func TestSuccessfulRequests(t *testing.T) {
 		desc                                        string
 		caFile, caPath                              string
 		clientCAPath, clientCertPath, clientKeyPath string // used for TLS client certs
+		systemCertPoolUnavailable                   bool
 	}{
 		{
 			desc:   "Valid CaFile",
@@ -45,10 +48,24 @@ func TestSuccessfulRequests(t *testing.T) {
 			clientCertPath: path.Join(testRoot, "certs/client/server.crt"),
 			clientKeyPath:  path.Join(testRoot, "certs/client/key.pem"),
 		},
+		{
+			desc:                      "Valid CaFile without system cert pool",
+			caFile:                    path.Join(testRoot, "certs/valid/server.crt"),
+			systemCertPoolUnavailable: true,
+		},
+		{
+			desc:                      "Valid CaPath without system cert pool",
+			caPath:                    path.Join(testRoot, "certs/valid"),
+			systemCertPoolUnavailable: true,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
+			if tc.systemCertPoolUnavailable {
+				stubUnavailableSystemCertPool(t)
+			}
+
 			client, err := setupWithRequests(t, tc.caFile, tc.caPath, tc.clientCAPath, tc.clientCertPath, tc.clientKeyPath)
 			require.NoError(t, err)
 
@@ -69,11 +86,12 @@ func TestFailedRequests(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 
 	testCases := []struct {
-		desc                   string
-		caFile                 string
-		caPath                 string
-		expectedCaFileNotFound bool
-		expectedError          string
+		desc                      string
+		caFile                    string
+		caPath                    string
+		systemCertPoolUnavailable bool
+		expectedSetupError        error
+		expectedError             string
 	}{
 		{
 			desc:          "Invalid CaFile",
@@ -81,9 +99,9 @@ func TestFailedRequests(t *testing.T) {
 			expectedError: internalAPIUnreachable,
 		},
 		{
-			desc:                   "Missing CaFile",
-			caFile:                 path.Join(testRoot, "certs/invalid/missing.crt"),
-			expectedCaFileNotFound: true,
+			desc:               "Missing CaFile",
+			caFile:             path.Join(testRoot, "certs/invalid/missing.crt"),
+			expectedSetupError: ErrCafileNotFound,
 		},
 		{
 			desc:          "Invalid CaPath",
@@ -94,15 +112,30 @@ func TestFailedRequests(t *testing.T) {
 			desc:          "Empty config",
 			expectedError: internalAPIUnreachable,
 		},
+		{
+			desc:                      "Empty config without system cert pool",
+			systemCertPoolUnavailable: true,
+			expectedSetupError:        errSystemCertPoolUnavailable,
+		},
+		{
+			desc:                      "CaPath without certs and without system cert pool",
+			caPath:                    t.TempDir(),
+			systemCertPoolUnavailable: true,
+			expectedSetupError:        errSystemCertPoolUnavailable,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
+			if tc.systemCertPoolUnavailable {
+				stubUnavailableSystemCertPool(t)
+			}
+
 			client, err := setupWithRequests(t, tc.caFile, tc.caPath, "", "", "")
-			if tc.expectedCaFileNotFound {
-				require.Error(t, err)
-				require.ErrorIs(t, err, ErrCafileNotFound)
+			if tc.expectedSetupError != nil {
+				require.ErrorIs(t, err, tc.expectedSetupError)
 			} else {
+				require.NoError(t, err)
 				response, err := client.Get(context.Background(), "/hello")
 				if response != nil {
 					response.Body.Close()
@@ -112,6 +145,16 @@ func TestFailedRequests(t *testing.T) {
 				require.Equal(t, tc.expectedError, err.Error())
 			}
 		})
+	}
+}
+
+var errSystemCertPoolUnavailable = errors.New("system root pool is not available")
+
+func stubUnavailableSystemCertPool(t *testing.T) {
+	originalSystemCertPool := systemCertPool
+	t.Cleanup(func() { systemCertPool = originalSystemCertPool })
+	systemCertPool = func() (*x509.CertPool, error) {
+		return nil, errSystemCertPoolUnavailable
 	}
 }
 
