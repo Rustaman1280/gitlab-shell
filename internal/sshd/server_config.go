@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/commandargs"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet/authorizedcerts"
@@ -34,6 +35,7 @@ const (
 	certPermIdentity      = "certificate-identity"
 	certPermTrustSource   = "certificate-trust-source"
 	tooManyRequestsBanner = "GitLab: Too many SSH certificate authentication attempts. Try again later.\n"
+	keyLookupFailedBanner = "GitLab: The SSH key could not be checked. Please try again later.\n"
 )
 
 type serverConfig struct {
@@ -257,6 +259,20 @@ func (s *serverConfig) handleUserKey(ctx context.Context, user string, key ssh.P
 	}
 	res, err := s.authorizedKeysClient.GetByKey(ctx, base64.RawStdEncoding.EncodeToString(key.Marshal()))
 	if err != nil {
+		// A server-side lookup failure (a transport error, a 5xx after the
+		// retries, or the public-key deadline) must not look like an unknown
+		// key to the client: tell them the key could not be checked, as the
+		// certificate path does for a rate-limited lookup. A non-system
+		// error (e.g. a 404 for an unknown key) keeps today's answer.
+		// BannerError unwraps to the APIError, so the connection SLI still
+		// records this as a server-side failure.
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.System {
+			log.FromContext(ctx).WarnContext(ctx, "SSH key lookup failed", log.ErrorMessage(err.Error()))
+
+			return nil, &ssh.BannerError{Err: err, Message: keyLookupFailedBanner}
+		}
+
 		return nil, err
 	}
 
