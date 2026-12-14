@@ -11,7 +11,7 @@ require (
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/mattn/go-shellwords v1.0.17
 	github.com/mikesmitty/edkey v0.0.0-20170222072505-3356ea4e686a
-	github.com/open-feature/go-sdk v1.20.0
+	github.com/open-feature/go-sdk v1.20.1
 	github.com/openshift/gssapi v0.0.0-20260819120910-d6b72669a11e
 	github.com/otiai10/copy v1.14.1
 	github.com/pires/go-proxyproto v0.16.0
