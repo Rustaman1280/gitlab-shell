@@ -46,12 +46,12 @@ func main() {
 func execute(readWriter *readwriter.ReadWriter) (int, error) {
 	executable, err := executable.New(executable.AuthorizedKeysCheck)
 	if err != nil {
-		return exitCodeFailure, fmt.Errorf("failed to determine executable, exiting")
+		return exitCodeFailure, fmt.Errorf("failed to determine executable, exiting: %w", err)
 	}
 
 	config, err := config.NewFromDirExternal(executable.RootDir)
 	if err != nil {
-		return exitCodeFailure, fmt.Errorf("failed to read config, exiting")
+		return exitCodeFailure, fmt.Errorf("failed to read config, exiting: %w", err)
 	}
 	defer config.Close() //nolint:errcheck
 
