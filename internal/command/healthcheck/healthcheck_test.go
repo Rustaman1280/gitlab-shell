@@ -15,6 +15,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/deps/depstest"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet/healthcheck"
 )
 
@@ -100,9 +101,11 @@ func TestClientDispatch(t *testing.T) {
 			url := testserver.StartSocketHTTPServer(t, checkHandlers(200, okResponse))
 
 			buffer := &bytes.Buffer{}
+			// Secret is required by the new client; harmless for the legacy client.
+			cfg := &config.Config{GitlabURL: url, Secret: testSecret}
 			cmd := &Command{
-				// Secret is required by the new client; harmless for the legacy client.
-				Config:     &config.Config{GitlabURL: url, Secret: testSecret},
+				Config:     cfg,
+				Deps:       depstest.New(t, cfg),
 				ReadWriter: &readwriter.ReadWriter{Out: buffer},
 			}
 
@@ -124,11 +127,10 @@ func TestClientDispatch(t *testing.T) {
 }
 
 // TestLegacyClientResponses verifies Execute output for every response shape the
-// legacy client can receive, including construction failure.
+// legacy client can receive; construction failures belong to dependency startup tests.
 func TestLegacyClientResponses(t *testing.T) {
 	tests := []struct {
 		name       string
-		gitlabURL  string // leave empty to use a live test server
 		handlers   []testserver.TestRequestHandler
 		wantOut    string
 		wantErrMsg string
@@ -149,23 +151,17 @@ func TestLegacyClientResponses(t *testing.T) {
 			handlers:   checkHandlers(500, nil),
 			wantErrMsg: "Internal API available: FAILED - Internal API unreachable",
 		},
-		{
-			name:       "unsupported protocol — client construction fails",
-			gitlabURL:  "ftp://unsupported.invalid",
-			wantErrMsg: "Internal API available: FAILED - error creating http client: unknown GitLab URL prefix",
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			url := tt.gitlabURL
-			if url == "" {
-				url = testserver.StartSocketHTTPServer(t, tt.handlers)
-			}
+			url := testserver.StartSocketHTTPServer(t, tt.handlers)
 
 			buffer := &bytes.Buffer{}
+			cfg := &config.Config{GitlabURL: url}
 			cmd := &Command{
-				Config:     &config.Config{GitlabURL: url},
+				Config:     cfg,
+				Deps:       depstest.New(t, cfg),
 				ReadWriter: &readwriter.ReadWriter{Out: buffer},
 			}
 
@@ -227,8 +223,10 @@ func TestNewClientResponses(t *testing.T) {
 			}
 
 			buffer := &bytes.Buffer{}
+			cfg := &config.Config{GitlabURL: url, Secret: tt.secret}
 			cmd := &Command{
-				Config:     &config.Config{GitlabURL: url, Secret: tt.secret},
+				Config:     cfg,
+				Deps:       depstest.New(t, cfg),
 				ReadWriter: &readwriter.ReadWriter{Out: buffer},
 			}
 

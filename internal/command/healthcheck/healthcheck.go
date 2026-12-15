@@ -10,6 +10,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/deps"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet/healthcheck"
 	"gitlab.com/gitlab-org/labkit/v2/log"
 )
@@ -27,7 +28,9 @@ var (
 
 // Command handles the execution of health checks.
 type Command struct {
+	// Config is read only by the client behind use_new_healthcheck_client; the legacy client uses Deps.
 	Config     *config.Config
+	Deps       *deps.Deps
 	ReadWriter *readwriter.ReadWriter
 }
 
@@ -66,10 +69,7 @@ func (c *Command) runCheck(ctx context.Context) (*healthcheck.Response, error) {
 
 // runCheckOldClient uses the old gitlabnet healthcheck client.
 func (c *Command) runCheckOldClient(ctx context.Context) (*healthcheck.Response, error) {
-	client, err := healthcheck.NewClient(c.Config)
-	if err != nil {
-		return nil, err
-	}
+	client := healthcheck.NewClient(c.Deps.GitLab)
 
 	response, err := client.Check(ctx)
 	if err != nil {
