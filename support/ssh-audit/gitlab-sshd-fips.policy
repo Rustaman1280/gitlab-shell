@@ -7,7 +7,8 @@
 # disappearing after a dependency bump fails the pipeline instead of shipping
 # unnoticed.
 #
-# The FIPS build uses the Go Cryptographic Module (GOFIPS140=v1.0.0). Compared
+# The FIPS build uses the Go Cryptographic Module (by default
+# GOFIPS140=v1.26.0-cd900eea, from Go 1.26.12, 1.27.5 or later). Compared
 # with the non-FIPS policy, labkit v2 fips/sshalgo excludes ChaCha20-Poly1305
 # and the X25519 curve25519 key exchanges and their libssh alias. It keeps
 # ML-KEM768/X25519, which is offered only on the Go Cryptographic Module. In
@@ -16,7 +17,8 @@
 # neither is offered. Ed25519 is approved in FIPS 186-5 and runs inside the
 # module, so the ed25519 host key is offered. The RSA host key offers only
 # rsa-sha2-256 and rsa-sha2-512, because the module refuses ssh-rsa's SHA-1
-# signatures.
+# signatures. v1.26.0 implements ML-DSA, which x/crypto offers on Go 1.27, but
+# the harness generates no ML-DSA host key, so none is listed.
 # See https://gitlab.com/gitlab-org/labkit/-/merge_requests/608.
 #
 # Regenerate after an intentional algorithm change with:
