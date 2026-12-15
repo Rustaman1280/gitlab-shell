@@ -47,10 +47,14 @@ ifeq (${FIPS_MODE}, 1)
 
     # FIPS builds use the Go Cryptographic Module. Keep the module version the
     # environment or the toolchain's go.env selects, as CNG's does, and default
-    # to the CMVP-certified v1.0.0 otherwise. Omnibus and CNG no longer build
-    # with golang-fips and GOEXPERIMENT=boringcrypto.
+    # to v1.26.0-cd900eea otherwise. Its CMVP certificate, #5581, covers only
+    # that snapshot, which ships with Go 1.26.12, 1.27.5 and later. Go refuses
+    # the pinned hash on earlier releases, which carry an uncertified v1.26.0.
+    # See https://go.dev/doc/security/fips140.
+    # Omnibus and CNG no longer build with golang-fips and
+    # GOEXPERIMENT=boringcrypto.
     ifeq ($(filter-out off,$(shell go env GOFIPS140 2>/dev/null)),)
-        export GOFIPS140 := v1.0.0
+        export GOFIPS140 := v1.26.0-cd900eea
     endif
 endif
 

@@ -58,9 +58,10 @@ The FIPS algorithm set comes from labkit's `v2/fips/sshalgo` package
 ([labkit!608](https://gitlab.com/gitlab-org/labkit/-/merge_requests/608)). It
 excludes ChaCha20-Poly1305 and the X25519 key exchanges. ML-KEM768/X25519 is
 offered only on the Go Cryptographic Module, which `FIPS_MODE=1` builds with
-`GOFIPS140=v1.0.0` unless the toolchain selects another version. In that mode
-x/crypto also drops finite-field Diffie-Hellman and HMAC-SHA-1, so the snapshot
-lacks them.
+`GOFIPS140=v1.26.0-cd900eea` unless the environment or toolchain selects another
+version. CMVP certificate #5581 covers that snapshot, which ships with Go 1.26.12,
+1.27.5 and later. In that mode x/crypto also drops finite-field Diffie-Hellman
+and HMAC-SHA-1, so the snapshot lacks them.
 
 When the policy already exists, regeneration updates only the algorithm lines
 (host keys, key exchanges, ciphers, MACs) and leaves the name, comments and
