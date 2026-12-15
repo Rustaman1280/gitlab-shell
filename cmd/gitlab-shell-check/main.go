@@ -9,6 +9,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/deps"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/executable"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/logger"
 )
@@ -50,8 +51,13 @@ func run() int {
 	if logCloser != nil {
 		defer logCloser.Close() //nolint:errcheck
 	}
+	d, err := deps.New(config)
+	if err != nil {
+		_, _ = fmt.Fprintf(readWriter.ErrOut, "Failed to initialize dependencies, exiting: %v\n", err)
+		return 1
+	}
 
-	cmd, err := checkCmd.New(config, readWriter)
+	cmd, err := checkCmd.New(config, d, readWriter)
 	if err != nil {
 		_, _ = fmt.Fprintf(readWriter.ErrOut, "Failed to create command: %v\n", err)
 		return 1

@@ -33,7 +33,7 @@ func TestNew(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			command, err := command.New(tc.config, nil)
+			command, err := command.New(tc.config, nil, nil)
 
 			require.NoError(t, err)
 			require.IsType(t, tc.expectedType, command)
