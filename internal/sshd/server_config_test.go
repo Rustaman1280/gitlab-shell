@@ -2,6 +2,7 @@ package sshd
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -343,15 +344,20 @@ func TestUserKeyHandling(t *testing.T) {
 	testRoot := testhelper.PrepareTestRootDir(t)
 
 	validRSAKey := rsaPublicKey(t)
+	unknownRSAKey := rsaPublicKey(t)
 
 	requests := []testserver.TestRequestHandler{
 		{
 			Path: authorizedKeysAPIPath,
 			Handler: func(w http.ResponseWriter, r *http.Request) {
 				key := base64.RawStdEncoding.EncodeToString(validRSAKey.Marshal())
-				if key == r.URL.Query().Get("key") {
+				unknownKey := base64.RawStdEncoding.EncodeToString(unknownRSAKey.Marshal())
+				switch r.URL.Query().Get("key") {
+				case key:
 					w.Write([]byte(`{ "id": 1, "key": "key" }`))
-				} else {
+				case unknownKey:
+					w.WriteHeader(http.StatusNotFound)
+				default:
 					w.WriteHeader(http.StatusInternalServerError)
 				}
 			},
@@ -388,10 +394,18 @@ func TestUserKeyHandling(t *testing.T) {
 			key:         rsaPublicKey(t),
 			expectedErr: errors.New("unknown user"),
 		}, {
-			desc:        "API error",
+			desc: "API error",
+			user: testUser,
+			key:  rsaPublicKey(t),
+			expectedErr: &ssh.BannerError{
+				Err:     &client.APIError{Msg: "Internal API unreachable", System: true},
+				Message: keyLookupFailedBanner,
+			},
+		}, {
+			desc:        "unknown key",
 			user:        testUser,
-			key:         rsaPublicKey(t),
-			expectedErr: &client.APIError{Msg: "Internal API unreachable", System: true},
+			key:         unknownRSAKey,
+			expectedErr: &client.APIError{Msg: "Internal API error (404)", StatusCode: http.StatusNotFound, System: false},
 		}, {
 			desc: "successful request",
 			user: testUser,
@@ -1406,6 +1420,73 @@ func TestPublicKeyCallback_ForwardsClientAddressOnCertificateRejection(t *testin
 			require.Nil(t, perms)
 
 			require.Equal(t, tc.expectedIP, checkIP.Load())
+		})
+	}
+}
+
+func TestPublicKeyCallback_KeyLookupFailureSendsBanner(t *testing.T) {
+	testRoot := testhelper.PrepareTestRootDir(t)
+
+	_, clientKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	clientSigner, err := ssh.NewSignerFromKey(clientKey)
+	require.NoError(t, err)
+
+	testCases := []struct {
+		desc       string
+		statusCode int
+		wantBanner bool
+	}{
+		{desc: "server-side lookup failure sends the banner", statusCode: http.StatusInternalServerError, wantBanner: true},
+		{desc: "unknown key keeps today's answer with no banner", statusCode: http.StatusNotFound, wantBanner: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			requests := []testserver.TestRequestHandler{
+				{
+					Path: authorizedKeysAPIPath,
+					Handler: func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(tc.statusCode)
+					},
+				},
+			}
+
+			cfg, err := newServerConfig(&config.Config{
+				GitlabURL: testserver.StartSocketHTTPServer(t, requests),
+				User:      testUser,
+				Server: config.ServerConfig{
+					Listen:                  localhostIP,
+					ConcurrentSessionsLimit: 1,
+					HostKeyFiles:            []string{path.Join(testRoot, "certs/valid/server.key")},
+				},
+			})
+			require.NoError(t, err)
+
+			callback := cfg.publicKeyCallback(context.Background(), nil)
+			perms, err := callback(
+				connMetadata{user: testUser, remoteAddr: &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50000}},
+				clientSigner.PublicKey(),
+			)
+			require.Error(t, err)
+			require.Nil(t, perms)
+
+			var bannerErr *ssh.BannerError
+			if tc.wantBanner {
+				require.ErrorAs(t, err, &bannerErr)
+				require.Equal(t, keyLookupFailedBanner, bannerErr.Message)
+
+				var apiErr *client.APIError
+				require.ErrorAs(t, err, &apiErr)
+				require.True(t, apiErr.System)
+			} else {
+				require.NotErrorAs(t, err, &bannerErr)
+
+				var apiErr *client.APIError
+				require.ErrorAs(t, err, &apiErr)
+				require.Equal(t, http.StatusNotFound, apiErr.StatusCode)
+				require.False(t, apiErr.System)
+			}
 		})
 	}
 }
