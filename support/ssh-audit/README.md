@@ -18,6 +18,7 @@ algorithms has to be an explicit, reviewed update to the policy.
 | File | Description |
 | --- | --- |
 | `run.sh` | Boots gitlab-sshd with a defaults-only config and runs ssh-audit against it (`check` or `make-policy`). |
+| `keygen/` | Writes the throwaway host keys `run.sh` configures. |
 | `gitlab-sshd.policy` | Golden algorithm snapshot for the default (non-FIPS) build. |
 | `gitlab-sshd-fips.policy` | Golden algorithm snapshot for the FIPS build. |
 
@@ -33,8 +34,12 @@ make ssh-audit-test
 ```
 
 This builds gitlab-sshd, downloads a pinned ssh-audit, and verifies the default
-build against `gitlab-sshd.policy`. `python3` and `ssh-keygen` must be
-available.
+build against `gitlab-sshd.policy`. `python3` and Go 1.27 or later must be
+available. The harness builds `keygen/` to make its throwaway RSA, ECDSA,
+Ed25519 and ML-DSA host keys, because no CI image ships an `ssh-keygen` that
+can make ML-DSA keys. Go 1.26 leaves ML-DSA out, so `keygen` fails there. So
+does a FIPS build with `GOFIPS140=v1.0.0`; `FIPS_MODE=1` selects v1.26.0 by
+default.
 
 ## Updating a policy after an intentional change
 
