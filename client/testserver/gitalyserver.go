@@ -4,6 +4,7 @@ package testserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"path"
@@ -14,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"gitlab.com/gitlab-org/gitaly/v19/client"
 	pb "gitlab.com/gitlab-org/gitaly/v19/proto/go/gitalypb"
-	"gitlab.com/gitlab-org/labkit/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -126,7 +126,7 @@ func StartGitalyServer(t *testing.T, network string) (string, *TestGitalyServer)
 
 func doStartTestServer(t *testing.T, network string, path string) (string, *TestGitalyServer) {
 	server := grpc.NewServer(
-		client.SidechannelServer(log.ContextLogger(context.Background()), insecure.NewCredentials()),
+		client.SidechannelServerWithSlog(slog.Default(), insecure.NewCredentials()),
 	)
 
 	listener, err := net.Listen(network, path)
