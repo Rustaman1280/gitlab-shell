@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"math"
+	"net/http"
 	"testing"
 	"time"
 
@@ -30,4 +31,13 @@ func TestNew_ReadTimeout(t *testing.T) {
 			require.Equal(t, tc.wantTimeout, c.inner.HTTPClient().Timeout)
 		})
 	}
+}
+
+func TestNew_RefusesRedirects(t *testing.T) {
+	c, err := New(&Config{GitlabURL: "http://localhost", Secret: "[REDACTED]"})
+	require.NoError(t, err)
+
+	checkRedirect := c.inner.HTTPClient().CheckRedirect
+	require.NotNil(t, checkRedirect)
+	require.ErrorIs(t, checkRedirect(nil, nil), http.ErrUseLastResponse)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,27 @@ func TestHealthcheckClient_Check_InvalidJSON(t *testing.T) {
 	hc := gitlab.NewHealthcheckClient(newTestClient(t, srv))
 	_, err := hc.Check(context.Background())
 	require.EqualError(t, err, "parsing failed")
+}
+
+func TestHealthcheckClient_Check_RefusesRedirect(t *testing.T) {
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/check", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+
+	hc := gitlab.NewHealthcheckClient(newTestClient(t, srv))
+	_, err := hc.Check(context.Background())
+
+	var apiErr *client.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.True(t, apiErr.System)
+	require.Equal(t, http.StatusTemporaryRedirect, apiErr.StatusCode)
+	require.Zero(t, hits.Load())
 }

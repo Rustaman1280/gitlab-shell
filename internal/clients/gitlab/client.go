@@ -115,6 +115,14 @@ func New(cfg *Config) (*Client, error) {
 		Timeout:   client.ReadTimeout(cfg.ReadTimeoutSeconds),
 	})
 
+	// Never follow redirects. The shell JWT, basic auth credentials and the
+	// request body must not be replayed to a redirect target, which may be on
+	// another host. Mirrors the legacy client in client/httpclient.go. The 3xx
+	// response is converted into an error in do().
+	inner.HTTPClient().CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
 	return &Client{
 		inner:    inner,
 		host:     host,
@@ -194,6 +202,19 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	if err != nil {
 		slog.ErrorContext(ctx, "Internal API unreachable", lablog.ErrorMessage(err.Error()))
 		return nil, client.NewTransportAPIError("Internal API unreachable", err)
+	}
+
+	// Redirects are not followed (see New). Surface them as system errors so
+	// callers never mistake a redirect response for a successful one. 300 is
+	// intentionally excluded: the internal API uses it for custom actions.
+	if client.IsFollowedRedirect(resp.StatusCode) {
+		location := resp.Header.Get("Location")
+		_ = resp.Body.Close()
+		slog.ErrorContext(ctx, "Internal API returned redirect", slog.Int("status", resp.StatusCode))
+		return nil, client.NewSystemAPIError(
+			fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, location),
+			resp.StatusCode,
+		)
 	}
 	return resp, nil
 }

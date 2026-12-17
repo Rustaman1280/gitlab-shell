@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -522,4 +524,101 @@ func TestParseJSON_5xxWithoutMessageReturnsAPIError(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.NotNil(t, apiErr)
 	require.Equal(t, "Internal API error (500)", apiErr.Msg)
+}
+
+// newRedirectTarget returns a server that records every request it receives.
+func newRedirectTarget(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Errorf("redirect target received request: header=%q", r.Header.Get("Gitlab-Shell-Api-Request"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+func newRedirectingServer(t *testing.T, status int, target string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target, status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+var redirectStatuses = []int{
+	http.StatusMovedPermanently,
+	http.StatusFound,
+	http.StatusSeeOther,
+	http.StatusTemporaryRedirect,
+	http.StatusPermanentRedirect,
+}
+
+func requireRedirectError(t *testing.T, resp *http.Response, err error, status int) {
+	t.Helper()
+	require.Nil(t, resp)
+	var apiErr *client.APIError
+	require.True(t, errors.As(err, &apiErr))
+	require.True(t, apiErr.System)
+	require.Equal(t, status, apiErr.StatusCode)
+	require.Contains(t, err.Error(), "Internal API returned redirect")
+}
+
+func TestPost_RefusesRedirects(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			target, hits := newRedirectTarget(t)
+			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+
+			resp, err := newTestClient(t, srv).Post(context.Background(), "/check", map[string]string{"k": "v"})
+
+			requireRedirectError(t, resp, err, status)
+			require.Contains(t, err.Error(), target.URL)
+			require.Zero(t, hits.Load())
+		})
+	}
+}
+
+func TestGet_RefusesRedirects(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			target, hits := newRedirectTarget(t)
+			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+
+			resp, err := newTestClient(t, srv).Get(context.Background(), "/check")
+
+			requireRedirectError(t, resp, err, status)
+			require.Zero(t, hits.Load())
+		})
+	}
+}
+
+func TestWithHost_RefusesRedirects(t *testing.T) {
+	target, hits := newRedirectTarget(t)
+	srv := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL)
+
+	base := newTestClient(t, httptest.NewServer(http.NotFoundHandler()))
+	resp, err := base.WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"})
+
+	requireRedirectError(t, resp, err, http.StatusTemporaryRedirect)
+	require.Zero(t, hits.Load())
+}
+
+func TestGet_MultipleChoicesIsNotARedirectError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusMultipleChoices)
+		_, _ = w.Write([]byte(`{"action":"geo"}`))
+	}))
+	defer srv.Close()
+
+	resp, err := newTestClient(t, srv).Get(context.Background(), "/check")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusMultipleChoices, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"action":"geo"}`, string(body))
 }
