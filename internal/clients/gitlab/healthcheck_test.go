@@ -83,6 +83,7 @@ func TestHealthcheckClient_Check_RefusesRedirect(t *testing.T) {
 
 	var apiErr *client.APIError
 	require.ErrorAs(t, err, &apiErr)
+	require.NotNil(t, apiErr)
 	require.True(t, apiErr.System)
 	require.Equal(t, http.StatusTemporaryRedirect, apiErr.StatusCode)
 	require.Zero(t, hits.Load())

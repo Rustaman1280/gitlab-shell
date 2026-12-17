@@ -210,7 +210,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	if client.IsFollowedRedirect(resp.StatusCode) {
 		location := resp.Header.Get("Location")
 		_ = resp.Body.Close()
-		slog.ErrorContext(ctx, "Internal API returned redirect", slog.Int("status", resp.StatusCode))
+		slog.ErrorContext(ctx, "Internal API returned redirect", lablog.HTTPStatusCode(resp.StatusCode))
 		return nil, client.NewSystemAPIError(
 			fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, location),
 			resp.StatusCode,

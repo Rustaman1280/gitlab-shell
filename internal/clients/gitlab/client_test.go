@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -561,7 +560,8 @@ func requireRedirectError(t *testing.T, resp *http.Response, err error, status i
 	t.Helper()
 	require.Nil(t, resp)
 	var apiErr *client.APIError
-	require.True(t, errors.As(err, &apiErr))
+	require.ErrorAs(t, err, &apiErr)
+	require.NotNil(t, apiErr)
 	require.True(t, apiErr.System)
 	require.Equal(t, status, apiErr.StatusCode)
 	require.Contains(t, err.Error(), "Internal API returned redirect")
@@ -573,7 +573,7 @@ func TestPost_RefusesRedirects(t *testing.T) {
 			target, hits := newRedirectTarget(t)
 			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
 
-			resp, err := newTestClient(t, srv).Post(context.Background(), "/check", map[string]string{"k": "v"})
+			resp, err := newTestClient(t, srv).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
 
 			requireRedirectError(t, resp, err, status)
 			require.Contains(t, err.Error(), target.URL)
@@ -588,7 +588,7 @@ func TestGet_RefusesRedirects(t *testing.T) {
 			target, hits := newRedirectTarget(t)
 			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
 
-			resp, err := newTestClient(t, srv).Get(context.Background(), "/check")
+			resp, err := newTestClient(t, srv).Get(context.Background(), "/check") //nolint:bodyclose // no response on error
 
 			requireRedirectError(t, resp, err, status)
 			require.Zero(t, hits.Load())
@@ -600,8 +600,10 @@ func TestWithHost_RefusesRedirects(t *testing.T) {
 	target, hits := newRedirectTarget(t)
 	srv := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL)
 
-	base := newTestClient(t, httptest.NewServer(http.NotFoundHandler()))
-	resp, err := base.WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"})
+	baseSrv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(baseSrv.Close)
+	base := newTestClient(t, baseSrv)
+	resp, err := base.WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
 
 	requireRedirectError(t, resp, err, http.StatusTemporaryRedirect)
 	require.Zero(t, hits.Load())
@@ -638,7 +640,7 @@ func TestRedirects_NotRetried(t *testing.T) {
 			}))
 			defer origin.Close()
 
-			_, err := newTestClient(t, origin).Post(context.Background(), "/check", map[string]string{"a": "b"})
+			_, err := newTestClient(t, origin).Post(context.Background(), "/check", map[string]string{"a": "b"}) //nolint:bodyclose // no response on error
 
 			require.Error(t, err)
 			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
