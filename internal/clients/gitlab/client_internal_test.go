@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"math"
+	"net/http"
 	"testing"
 	"time"
 
@@ -30,4 +31,11 @@ func TestNew_ReadTimeout(t *testing.T) {
 			require.Equal(t, tc.wantTimeout, c.inner.HTTPClient().Timeout)
 		})
 	}
+}
+
+func TestLoggableURL_StripsQueryFragmentAndUserinfo(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "http://user:pass@localhost:8080/api/v4/internal/discover?username=alice&key=abc#frag", nil)
+	require.NoError(t, err)
+
+	require.Equal(t, "http://localhost:8080/api/v4/internal/discover", loggableURL(req))
 }

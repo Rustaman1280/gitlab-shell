@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	lablog "gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/clients/gitlab"
@@ -522,4 +524,149 @@ func TestParseJSON_5xxWithoutMessageReturnsAPIError(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.NotNil(t, apiErr)
 	require.Equal(t, "Internal API error (500)", apiErr.Msg)
+}
+
+// newRedirectTarget returns a server that records every request it receives.
+func newRedirectTarget(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Errorf("redirect target received request: header=%q", r.Header.Get("Gitlab-Shell-Api-Request"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+// newRedirectingServer returns a server that answers every request with a
+// redirect to target, and a counter of the requests it received.
+func newRedirectingServer(t *testing.T, status int, target string) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Redirect(w, r, target, status)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &hits
+}
+
+var redirectStatuses = []int{
+	http.StatusMovedPermanently,
+	http.StatusFound,
+	http.StatusSeeOther,
+	http.StatusTemporaryRedirect,
+	http.StatusPermanentRedirect,
+}
+
+func requireRedirectError(t *testing.T, resp *http.Response, err error, status int) {
+	t.Helper()
+	require.Nil(t, resp)
+	var apiErr *client.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.NotNil(t, apiErr)
+	require.True(t, apiErr.System)
+	require.Equal(t, status, apiErr.StatusCode)
+	require.Contains(t, err.Error(), "Internal API returned redirect")
+}
+
+func TestPost_RefusesRedirects(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			target, hits := newRedirectTarget(t)
+			srv, originHits := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+
+			resp, err := newTestClient(t, srv).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
+
+			requireRedirectError(t, resp, err, status)
+			require.Contains(t, err.Error(), target.URL)
+			require.Zero(t, hits.Load())
+			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
+		})
+	}
+}
+
+func TestGet_RefusesRedirects(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			target, hits := newRedirectTarget(t)
+			srv, originHits := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+
+			resp, err := newTestClient(t, srv).Get(context.Background(), "/check") //nolint:bodyclose // no response on error
+
+			requireRedirectError(t, resp, err, status)
+			require.Zero(t, hits.Load())
+			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
+		})
+	}
+}
+
+func TestWithHost_RefusesRedirects(t *testing.T) {
+	target, hits := newRedirectTarget(t)
+	srv, _ := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL)
+
+	baseSrv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(baseSrv.Close)
+	resp, err := newTestClient(t, baseSrv).WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
+
+	requireRedirectError(t, resp, err, http.StatusTemporaryRedirect)
+	require.Zero(t, hits.Load())
+}
+
+func TestGet_MultipleChoicesIsNotARedirectError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusMultipleChoices)
+		_, _ = w.Write([]byte(`{"action":"geo"}`))
+	}))
+	defer srv.Close()
+
+	resp, err := newTestClient(t, srv).Get(context.Background(), "/check")
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	require.Equal(t, http.StatusMultipleChoices, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"action":"geo"}`, string(body))
+}
+
+// logCapture returns a context whose logger writes JSON records to the
+// returned buffer.
+func logCapture(t *testing.T) (context.Context, *bytes.Buffer) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	logger := lablog.NewWithConfig(&lablog.Config{Writer: buf, Format: lablog.FormatJSON})
+	return lablog.WithLogger(context.Background(), logger), buf
+}
+
+func TestGet_RedirectLogOmitsQueryAndUserinfo(t *testing.T) {
+	target, _ := newRedirectTarget(t)
+	srv, _ := newRedirectingServer(t, http.StatusFound, target.URL)
+	ctx, buf := logCapture(t)
+
+	host := strings.Replace(srv.URL, "http://", "http://user:pass@", 1)
+	resp, err := newTestClient(t, srv).WithHost(host).Get(ctx, "/discover?username=secret-user&key=secret-key#frag") //nolint:bodyclose // no response on error
+
+	requireRedirectError(t, resp, err, http.StatusFound)
+	logged := buf.String()
+	require.Contains(t, logged, srv.URL+"/api/v4/internal/discover")
+	for _, leaked := range []string{"secret-user", "secret-key", "frag", "user:pass", "?"} {
+		require.NotContains(t, logged, leaked)
+	}
+}
+
+func TestGet_UnreachableLogOmitsQuery(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	ctx, buf := logCapture(t)
+
+	resp, err := newTestClient(t, srv).Get(ctx, "/discover?username=secret-user") //nolint:bodyclose // no response on error
+
+	require.Nil(t, resp)
+	require.Error(t, err)
+	logged := buf.String()
+	require.Contains(t, logged, "Internal API unreachable")
+	require.Contains(t, logged, srv.URL+"/api/v4/internal/discover")
+	require.NotContains(t, logged, "secret-user")
 }

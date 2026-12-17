@@ -63,3 +63,17 @@ func TestHealthcheckClient_Check_InvalidJSON(t *testing.T) {
 	_, err := hc.Check(context.Background())
 	require.EqualError(t, err, "parsing failed")
 }
+
+func TestHealthcheckClient_Check_RefusesRedirect(t *testing.T) {
+	target, hits := newRedirectTarget(t)
+	srv, _ := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL+"/check")
+
+	_, err := gitlab.NewHealthcheckClient(newTestClient(t, srv)).Check(context.Background())
+
+	var apiErr *client.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.NotNil(t, apiErr)
+	require.True(t, apiErr.System)
+	require.Equal(t, http.StatusTemporaryRedirect, apiErr.StatusCode)
+	require.Zero(t, hits.Load())
+}
