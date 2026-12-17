@@ -14,6 +14,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	lablog "gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/clients/gitlab"
@@ -628,4 +629,44 @@ func TestGet_MultipleChoicesIsNotARedirectError(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"action":"geo"}`, string(body))
+}
+
+// logCapture returns a context whose logger writes JSON records to the
+// returned buffer.
+func logCapture(t *testing.T) (context.Context, *bytes.Buffer) {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	logger := lablog.NewWithConfig(&lablog.Config{Writer: buf, Format: lablog.FormatJSON})
+	return lablog.WithLogger(context.Background(), logger), buf
+}
+
+func TestGet_RedirectLogOmitsQueryAndUserinfo(t *testing.T) {
+	target, _ := newRedirectTarget(t)
+	srv, _ := newRedirectingServer(t, http.StatusFound, target.URL)
+	ctx, buf := logCapture(t)
+
+	host := strings.Replace(srv.URL, "http://", "http://user:pass@", 1)
+	resp, err := newTestClient(t, srv).WithHost(host).Get(ctx, "/discover?username=secret-user&key=secret-key#frag") //nolint:bodyclose // no response on error
+
+	requireRedirectError(t, resp, err, http.StatusFound)
+	logged := buf.String()
+	require.Contains(t, logged, srv.URL+"/api/v4/internal/discover")
+	for _, leaked := range []string{"secret-user", "secret-key", "frag", "user:pass", "?"} {
+		require.NotContains(t, logged, leaked)
+	}
+}
+
+func TestGet_UnreachableLogOmitsQuery(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	ctx, buf := logCapture(t)
+
+	resp, err := newTestClient(t, srv).Get(ctx, "/discover?username=secret-user") //nolint:bodyclose // no response on error
+
+	require.Nil(t, resp)
+	require.Error(t, err)
+	logged := buf.String()
+	require.Contains(t, logged, "Internal API unreachable")
+	require.Contains(t, logged, srv.URL+"/api/v4/internal/discover")
+	require.NotContains(t, logged, "secret-user")
 }

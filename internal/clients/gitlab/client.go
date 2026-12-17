@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -162,7 +163,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	if err != nil {
 		return nil, err
 	}
-	url := strings.TrimSuffix(c.host, "/") + normalized
+	reqURL := strings.TrimSuffix(c.host, "/") + normalized
 
 	var (
 		bodyReader io.Reader
@@ -177,7 +178,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 		bodyReader = bytes.NewReader(encoded)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +203,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API unreachable",
 			lablog.HTTPMethod(method),
 			lablog.HTTPURL(loggableURL(req)),
-			lablog.ErrorMessage(err.Error()),
+			lablog.ErrorMessage(loggableError(err)),
 		)
 		return nil, client.NewTransportAPIError("Internal API unreachable", err)
 	}
@@ -231,6 +232,17 @@ func loggableURL(req *http.Request) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// loggableError returns the message of err without the request URL. The
+// net/http client wraps transport failures in a *url.Error whose message embeds
+// the full URL, query string included, which would defeat loggableURL.
+func loggableError(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err.Error()
+	}
+	return err.Error()
 }
 
 // setHeaders stamps every outbound request with the three auth/identity
