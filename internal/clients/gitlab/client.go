@@ -201,7 +201,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	if err != nil {
 		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API unreachable",
 			lablog.HTTPMethod(method),
-			lablog.HTTPURL(url),
+			lablog.HTTPURL(loggableURL(req)),
 			lablog.ErrorMessage(err.Error()),
 		)
 		return nil, client.NewTransportAPIError("Internal API unreachable", err)
@@ -214,12 +214,23 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 		_ = resp.Body.Close()
 		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API returned redirect",
 			lablog.HTTPMethod(method),
-			lablog.HTTPURL(url),
+			lablog.HTTPURL(loggableURL(req)),
 			lablog.HTTPStatusCode(resp.StatusCode),
 		)
 		return nil, client.NewRedirectError(resp)
 	}
 	return resp, nil
+}
+
+// loggableURL returns the request URL without userinfo, query string and
+// fragment. The http_url log field must carry scheme, host and path only, and
+// internal API callers put usernames, key IDs and keys in the query.
+func loggableURL(req *http.Request) string {
+	u := *req.URL
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 // setHeaders stamps every outbound request with the three auth/identity
