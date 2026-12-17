@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"path"
 	"strings"
@@ -200,7 +199,11 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 
 	resp, err := c.inner.DoWithRetry(req, defaultRetryConfig)
 	if err != nil {
-		slog.ErrorContext(ctx, "Internal API unreachable", lablog.ErrorMessage(err.Error()))
+		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API unreachable",
+			lablog.HTTPMethod(method),
+			lablog.HTTPURL(url),
+			lablog.ErrorMessage(err.Error()),
+		)
 		return nil, client.NewTransportAPIError("Internal API unreachable", err)
 	}
 
@@ -208,13 +211,13 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	// callers never mistake a redirect response for a successful one. 300 is
 	// intentionally excluded: the internal API uses it for custom actions.
 	if client.IsFollowedRedirect(resp.StatusCode) {
-		location := resp.Header.Get("Location")
 		_ = resp.Body.Close()
-		slog.ErrorContext(ctx, "Internal API returned redirect", lablog.HTTPStatusCode(resp.StatusCode))
-		return nil, client.NewSystemAPIError(
-			fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, location),
-			resp.StatusCode,
+		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API returned redirect",
+			lablog.HTTPMethod(method),
+			lablog.HTTPURL(url),
+			lablog.HTTPStatusCode(resp.StatusCode),
 		)
+		return nil, client.NewRedirectError(resp)
 	}
 	return resp, nil
 }

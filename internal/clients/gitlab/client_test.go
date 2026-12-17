@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -539,13 +538,17 @@ func newRedirectTarget(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return srv, &hits
 }
 
-func newRedirectingServer(t *testing.T, status int, target string) *httptest.Server {
+// newRedirectingServer returns a server that answers every request with a
+// redirect to target, and a counter of the requests it received.
+func newRedirectingServer(t *testing.T, status int, target string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
+	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
 		http.Redirect(w, r, target, status)
 	}))
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, &hits
 }
 
 var redirectStatuses = []int{
@@ -571,13 +574,14 @@ func TestPost_RefusesRedirects(t *testing.T) {
 	for _, status := range redirectStatuses {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			target, hits := newRedirectTarget(t)
-			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+			srv, originHits := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
 
 			resp, err := newTestClient(t, srv).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
 
 			requireRedirectError(t, resp, err, status)
 			require.Contains(t, err.Error(), target.URL)
 			require.Zero(t, hits.Load())
+			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
 		})
 	}
 }
@@ -586,24 +590,24 @@ func TestGet_RefusesRedirects(t *testing.T) {
 	for _, status := range redirectStatuses {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			target, hits := newRedirectTarget(t)
-			srv := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
+			srv, originHits := newRedirectingServer(t, status, target.URL+"/api/v4/internal/check")
 
 			resp, err := newTestClient(t, srv).Get(context.Background(), "/check") //nolint:bodyclose // no response on error
 
 			requireRedirectError(t, resp, err, status)
 			require.Zero(t, hits.Load())
+			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
 		})
 	}
 }
 
 func TestWithHost_RefusesRedirects(t *testing.T) {
 	target, hits := newRedirectTarget(t)
-	srv := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL)
+	srv, _ := newRedirectingServer(t, http.StatusTemporaryRedirect, target.URL)
 
 	baseSrv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(baseSrv.Close)
-	base := newTestClient(t, baseSrv)
-	resp, err := base.WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
+	resp, err := newTestClient(t, baseSrv).WithHost(srv.URL).Post(context.Background(), "/check", map[string]string{"k": "v"}) //nolint:bodyclose // no response on error
 
 	requireRedirectError(t, resp, err, http.StatusTemporaryRedirect)
 	require.Zero(t, hits.Load())
@@ -624,27 +628,4 @@ func TestGet_MultipleChoicesIsNotARedirectError(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"action":"geo"}`, string(body))
-}
-
-// A 3xx is not in the retryable status set, so DoWithRetry must send the
-// request exactly once and never reach the redirect target.
-func TestRedirects_NotRetried(t *testing.T) {
-	for _, status := range redirectStatuses {
-		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
-			var originHits atomic.Int32
-			target, targetHits := newRedirectTarget(t)
-
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				originHits.Add(1)
-				http.Redirect(w, r, target.URL, status)
-			}))
-			defer origin.Close()
-
-			_, err := newTestClient(t, origin).Post(context.Background(), "/check", map[string]string{"a": "b"}) //nolint:bodyclose // no response on error
-
-			require.Error(t, err)
-			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
-			require.Zero(t, targetHits.Load())
-		})
-	}
 }

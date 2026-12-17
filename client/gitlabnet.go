@@ -157,6 +157,16 @@ func newRequest(ctx context.Context, method, host, path string, data interface{}
 	return request, nil
 }
 
+// NewRedirectError returns the system error reported when the internal API
+// answers with a redirect that must not be followed. It is shared by the legacy
+// and the internal/clients/gitlab clients so that the message stays identical.
+func NewRedirectError(resp *http.Response) *APIError {
+	return NewSystemAPIError(
+		fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location")),
+		resp.StatusCode,
+	)
+}
+
 func parseError(resp *http.Response) error {
 	// Redirects are never followed for internal API requests (see
 	// NewHTTPClientWithOpts). If one of the redirect status codes that Go's
@@ -167,10 +177,7 @@ func parseError(resp *http.Response) error {
 	// Geo) and its body must be parsed normally.
 	if IsFollowedRedirect(resp.StatusCode) {
 		defer func() { _ = resp.Body.Close() }()
-		return NewSystemAPIError(
-			fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location")),
-			resp.StatusCode,
-		)
+		return NewRedirectError(resp)
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 399 {
