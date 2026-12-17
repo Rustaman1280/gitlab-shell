@@ -100,6 +100,8 @@ type Config struct {
 	LFSConfig      LFSConfig          `yaml:"lfs"`
 	PATConfig      PATConfig          `yaml:"pat"`
 
+	Gitaly gitaly.Config `yaml:"gitaly"`
+
 	// TopologyService contains Topology Service client configuration for Cells routing.
 	TopologyService topology.Config `yaml:"topology_service"`
 
@@ -267,6 +269,16 @@ func newFromFile(path string) (*Config, error) {
 
 	if len(cfg.LogFile) > 0 && cfg.LogFile[0] != '/' && cfg.RootDir != "" {
 		cfg.LogFile = filepath.Join(cfg.RootDir, cfg.LogFile)
+	}
+
+	for _, p := range []*string{&cfg.Gitaly.CertFile, &cfg.Gitaly.KeyFile} {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(cfg.RootDir, *p)
+		}
+	}
+
+	if err := cfg.GitalyClient.Configure(cfg.Gitaly); err != nil {
+		return nil, fmt.Errorf("invalid gitaly config: %w", err)
 	}
 
 	if err := cfg.TopologyService.Validate(); err != nil {

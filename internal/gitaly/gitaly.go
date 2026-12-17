@@ -3,6 +3,7 @@ package gitaly
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -44,7 +45,8 @@ type connectionsCache struct {
 type Client struct {
 	SidechannelRegistry *gitalyclient.SidechannelRegistry
 
-	cache connectionsCache
+	cache             connectionsCache
+	clientCertificate *tls.Certificate
 }
 
 // InitSidechannelRegistry initializes the sidechannel registry for gRPC connections.
@@ -148,5 +150,5 @@ func (c *Client) newConnection(ctx context.Context, cmd Command) (conn *grpc.Cli
 		connOpts = append(connOpts, gitalyclient.WithRetryPolicy(cmd.RetryPolicy))
 	}
 
-	return gitalyclient.DialSidechannel(ctx, cmd.Address, c.SidechannelRegistry, connOpts...)
+	return c.dialSidechannel(ctx, cmd.Address, connOpts)
 }

@@ -1,7 +1,15 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +19,7 @@ import (
 	yaml "gopkg.in/yaml.v3"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitaly"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/testhelper"
 )
 
@@ -228,4 +237,98 @@ topology_service:
 		require.Contains(t, err.Error(), "invalid topology_service config")
 		require.Contains(t, err.Error(), "address is required")
 	})
+}
+
+func TestGitalyConfig(t *testing.T) {
+	writeConfig := func(t *testing.T, gitalyBlock string) string {
+		t.Helper()
+
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(dir+"/.gitlab_shell_secret", []byte("test-secret"), 0o600))
+		require.NoError(t, os.WriteFile(dir+"/config.yml", []byte(gitalyBlock), 0o600))
+
+		return dir
+	}
+
+	t.Run("unset block starts with no certificate", func(t *testing.T) {
+		cfg, err := NewFromDir(writeConfig(t, "log_file: x.log\n"))
+		require.NoError(t, err)
+		require.Equal(t, gitaly.Config{}, cfg.Gitaly)
+	})
+
+	t.Run("one key alone is a startup error naming the other", func(t *testing.T) {
+		_, err := NewFromDir(writeConfig(t, "gitaly:\n  key_file: /nonexistent.key\n"))
+		require.ErrorContains(t, err, "invalid gitaly config")
+		require.ErrorContains(t, err, "gitaly.cert_file is required")
+	})
+
+	t.Run("unreadable pair is a startup error", func(t *testing.T) {
+		_, err := NewFromDir(writeConfig(t, "gitaly:\n  cert_file: /nonexistent.crt\n  key_file: /nonexistent.key\n"))
+		require.ErrorContains(t, err, "gitaly.cert_file")
+	})
+
+	t.Run("relative pair resolves against the root directory", func(t *testing.T) {
+		dir := writeConfig(t, "gitaly:\n  cert_file: certs/client.crt\n  key_file: certs/client.key\n")
+		writeClientPair(t, filepath.Join(dir, "certs"))
+
+		cfg, err := NewFromDir(dir)
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(dir, "certs/client.crt"), cfg.Gitaly.CertFile)
+		require.Equal(t, filepath.Join(dir, "certs/client.key"), cfg.Gitaly.KeyFile)
+	})
+
+	t.Run("absolute pair outside the root directory is kept", func(t *testing.T) {
+		pairDir := t.TempDir()
+		cert, key := writeClientPair(t, pairDir)
+
+		cfg, err := NewFromDir(writeConfig(t, "gitaly:\n  cert_file: "+cert+"\n  key_file: "+key+"\n"))
+		require.NoError(t, err)
+		require.Equal(t, cert, cfg.Gitaly.CertFile)
+		require.Equal(t, key, cfg.Gitaly.KeyFile)
+	})
+
+	t.Run("unreadable relative key_file is reported under the root directory", func(t *testing.T) {
+		dir := writeConfig(t, "gitaly:\n  cert_file: certs/client.crt\n  key_file: certs/client.key\n")
+		writeClientPair(t, filepath.Join(dir, "certs"))
+		require.NoError(t, os.Remove(filepath.Join(dir, "certs/client.key")))
+
+		_, err := NewFromDir(dir)
+		require.ErrorContains(t, err, filepath.Join(dir, "certs/client.key"))
+	})
+
+	t.Run("ca_file is rejected", func(t *testing.T) {
+		_, err := NewFromDir(writeConfig(t, "gitaly:\n  ca_file: /ca.pem\n"))
+		require.ErrorContains(t, err, "gitaly.ca_file")
+	})
+}
+
+func writeClientPair(t *testing.T, dir string) (certPath, keyPath string) {
+	t.Helper()
+
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "shell"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+
+	certPath = filepath.Join(dir, "client.crt")
+	keyPath = filepath.Join(dir, "client.key")
+
+	require.NoError(t, os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+
+	return certPath, keyPath
 }
