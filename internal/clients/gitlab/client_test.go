@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -621,4 +622,27 @@ func TestGet_MultipleChoicesIsNotARedirectError(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"action":"geo"}`, string(body))
+}
+
+// A 3xx is not in the retryable status set, so DoWithRetry must send the
+// request exactly once and never reach the redirect target.
+func TestRedirects_NotRetried(t *testing.T) {
+	for _, status := range redirectStatuses {
+		t.Run(fmt.Sprintf("%d", status), func(t *testing.T) {
+			var originHits atomic.Int32
+			target, targetHits := newRedirectTarget(t)
+
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				originHits.Add(1)
+				http.Redirect(w, r, target.URL, status)
+			}))
+			defer origin.Close()
+
+			_, err := newTestClient(t, origin).Post(context.Background(), "/check", map[string]string{"a": "b"})
+
+			require.Error(t, err)
+			require.Equal(t, int32(1), originHits.Load(), "a redirect must not be retried")
+			require.Zero(t, targetHits.Load())
+		})
+	}
 }
