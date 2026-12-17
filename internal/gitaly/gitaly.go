@@ -15,8 +15,8 @@ import (
 	gitalyclient "gitlab.com/gitlab-org/gitaly/v19/client"
 	"gitlab.com/gitlab-org/labkit/correlation"
 	grpccorrelation "gitlab.com/gitlab-org/labkit/correlation/grpc"
-	"gitlab.com/gitlab-org/labkit/log"
 	grpctracing "gitlab.com/gitlab-org/labkit/tracing/grpc"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/metrics"
 )
@@ -51,7 +51,7 @@ type Client struct {
 
 // InitSidechannelRegistry initializes the sidechannel registry for gRPC connections.
 func (c *Client) InitSidechannelRegistry(ctx context.Context) {
-	c.SidechannelRegistry = gitalyclient.NewSidechannelRegistry(log.ContextLogger(ctx))
+	c.SidechannelRegistry = gitalyclient.NewSidechannelRegistryWithSlog(log.FromContext(ctx))
 }
 
 // GetConnection returns a gRPC connection for the given command, using a cached connection if available.
