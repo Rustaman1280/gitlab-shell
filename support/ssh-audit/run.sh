@@ -48,6 +48,7 @@ esac
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SSHD_BIN="${GITLAB_SSHD_BIN:-$ROOT_DIR/bin/gitlab-sshd}"
+# The order sets the order of "host keys =" in both policy files.
 HOST_KEY_TYPES="${SSH_AUDIT_HOST_KEY_TYPES:-rsa ecdsa ed25519 mldsa44-ed25519}"
 
 command -v python3 >/dev/null 2>&1 || { echo "error: python3 is required" >&2; exit 1; }
@@ -79,7 +80,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-(cd "$ROOT_DIR" && go build -o "$WORKDIR/keygen" ./support/ssh-audit/keygen)
+go build -C "$ROOT_DIR" -o "$WORKDIR/keygen" ./support/ssh-audit/keygen
 
 host_key_lines=()
 for type in $HOST_KEY_TYPES; do

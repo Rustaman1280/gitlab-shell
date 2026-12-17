@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 
@@ -65,7 +66,11 @@ func generateKey(keyType string) (crypto.PrivateKey, error) {
 		_, key, err := ed25519.GenerateKey(rand.Reader)
 		return key, err
 	case "mldsa44-ed25519":
-		return ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		key, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		if errors.Is(err, errors.ErrUnsupported) {
+			return nil, fmt.Errorf("%w: ML-DSA needs Go 1.27 or later and, with FIPS_MODE=1, a Go Cryptographic Module newer than v1.0.0", err)
+		}
+		return key, err
 	default:
 		return nil, fmt.Errorf("unsupported key type %q", keyType)
 	}

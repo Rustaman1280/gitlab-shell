@@ -34,8 +34,6 @@ SSH_AUDIT_FILE := ${SSH_AUDIT_DIR}/ssh-audit.py
 
 # ssh-audit policy to check against / regenerate. Override for the FIPS build.
 SSH_AUDIT_POLICY ?= support/ssh-audit/gitlab-sshd.policy
-# Host key types gitlab-sshd is configured with during the audit.
-SSH_AUDIT_HOST_KEY_TYPES ?= rsa ecdsa ed25519 mldsa44-ed25519
 
 export GOFLAGS := -mod=readonly
 
@@ -109,11 +107,11 @@ ${SSH_AUDIT_FILE}:
 
 # Verify gitlab-sshd's negotiated algorithms against the committed ssh-audit policy.
 ssh-audit-test: compile ${SSH_AUDIT_FILE}
-	SSH_AUDIT="${SSH_AUDIT_FILE}" SSH_AUDIT_HOST_KEY_TYPES="${SSH_AUDIT_HOST_KEY_TYPES}" support/ssh-audit/run.sh check "${SSH_AUDIT_POLICY}"
+	SSH_AUDIT="${SSH_AUDIT_FILE}" support/ssh-audit/run.sh check "${SSH_AUDIT_POLICY}"
 
 # Regenerate the ssh-audit policy after an intentional algorithm change.
 ssh-audit-generate-policy: compile ${SSH_AUDIT_FILE}
-	SSH_AUDIT="${SSH_AUDIT_FILE}" SSH_AUDIT_HOST_KEY_TYPES="${SSH_AUDIT_HOST_KEY_TYPES}" support/ssh-audit/run.sh make-policy "${SSH_AUDIT_POLICY}"
+	SSH_AUDIT="${SSH_AUDIT_FILE}" support/ssh-audit/run.sh make-policy "${SSH_AUDIT_POLICY}"
 
 coverage:
 	[ -f cover.out ] && go tool cover -func cover.out
