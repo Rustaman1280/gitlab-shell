@@ -18,7 +18,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	gitlab.com/gitlab-org/cells/topology-service v0.0.0-20260827174901-e70472732254
-	gitlab.com/gitlab-org/gitaly/v19 v19.6.3
+	gitlab.com/gitlab-org/gitaly/v19 v19.6.4
 	gitlab.com/gitlab-org/labkit v1.66.0
 	gitlab.com/gitlab-org/labkit/v2 v2.72.1
 	golang.org/x/crypto v0.61.0
