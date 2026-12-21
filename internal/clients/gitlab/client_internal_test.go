@@ -1,41 +1,45 @@
 package gitlab
 
 import (
+	"context"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gitlab.com/gitlab-org/gitlab-shell/v14/client"
 )
 
-func TestBuildTransport_Timeouts(t *testing.T) {
-	cases := []struct {
-		name             string
-		url              string
-		wantSharedDialer bool
-	}{
-		{"http", "http://localhost", true},
-		{"https", "https://localhost", true},
-		{"unix", "http+unix:///tmp/x.sock", false},
+func TestBuildTransport_ConnectTimeout(t *testing.T) {
+	originalResolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = originalResolver })
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			roundTripper, _, err := buildTransport(&Config{GitlabURL: tc.url})
+	for _, url := range []string{"http://gitlab.invalid.:8181", "https://gitlab.invalid.:8181"} {
+		t.Run(url, func(t *testing.T) {
+			roundTripper, _, err := buildTransport(&Config{GitlabURL: url, ConnectTimeoutSeconds: 1})
 			require.NoError(t, err)
-			transport, ok := roundTripper.(*http.Transport)
-			require.True(t, ok)
-			if tc.wantSharedDialer {
-				assert.Equal(t, reflect.ValueOf(client.DialContext).Pointer(), reflect.ValueOf(transport.DialContext).Pointer())
-			} else {
-				assert.NotNil(t, transport.DialContext)
-			}
-			assert.Equal(t, client.TLSHandshakeTimeout, transport.TLSHandshakeTimeout)
+			transport := roundTripper.(*http.Transport)
+			// Ends a stalled lookup if the connect timeout stops working.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			start := time.Now()
+
+			_, err = transport.DialContext(ctx, "tcp", "gitlab.invalid.:8181")
+
+			var netError net.Error
+			require.ErrorAs(t, err, &netError)
+			assert.True(t, netError.Timeout())
+			assert.Less(t, time.Since(start), 3*time.Second)
 		})
 	}
 }

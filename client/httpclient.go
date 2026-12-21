@@ -24,20 +24,14 @@ const (
 	httpProtocol              = "http://"
 	httpsProtocol             = "https://"
 	defaultReadTimeoutSeconds = 300
+	// Five seconds survives two lost SYNs and leaves room for a retry
+	// within the 10s SSH key lookup.
+	defaultConnectTimeoutSeconds = 5
 	// Largest whole number of seconds that fits in a time.Duration.
-	maxReadTimeoutSeconds   = uint64(math.MaxInt64 / time.Second)
+	maxTimeoutSeconds       = uint64(math.MaxInt64 / time.Second)
 	defaultRetryWaitMinimum = time.Second
 	defaultRetryWaitMaximum = 15 * time.Second
 	defaultRetryMax         = 2
-
-	// DialTimeout bounds each resolved TCP address's connect and the unix socket
-	// connect, leaving more room for retries within short caller deadlines such
-	// as the 10s SSH key lookup. DNS resolution keeps the resolver's own timeouts
-	// for nameserver failover.
-	DialTimeout = 2 * time.Second
-	// TLSHandshakeTimeout bounds stalled handshakes, including Cells-routed
-	// https:// requests that reuse a transport built for an http:// URL.
-	TLSHandshakeTimeout = 5 * time.Second
 )
 
 // ErrCafileNotFound indicates that the specified CA file was not found
@@ -100,6 +94,7 @@ type httpClientCfg struct {
 	caFile, caPath             string
 	retryWaitMin, retryWaitMax time.Duration
 	retryMax                   int
+	connectTimeoutSeconds      uint64
 }
 
 func (hcc httpClientCfg) HaveCertAndKey() bool { return hcc.keyPath != "" && hcc.certPath != "" }
@@ -122,6 +117,13 @@ func WithHTTPRetryOpts(waitMin, waitMax time.Duration, maxAttempts int) HTTPClie
 		hcc.retryWaitMin = waitMin
 		hcc.retryWaitMax = waitMax
 		hcc.retryMax = maxAttempts
+	}
+}
+
+// WithConnectTimeout bounds each connection attempt, DNS lookup included.
+func WithConnectTimeout(timeoutSeconds uint64) HTTPClientOpt {
+	return func(hcc *httpClientCfg) {
+		hcc.connectTimeoutSeconds = timeoutSeconds
 	}
 }
 
@@ -155,20 +157,21 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 		opt(hcc)
 	}
 
+	dialer := &net.Dialer{Timeout: ConnectTimeout(hcc.connectTimeoutSeconds)}
 	var transport *http.Transport
 	var host string
 	var err error
 	switch {
 	case strings.HasPrefix(gitlabURL, unixSocketProtocol):
-		transport, host = buildSocketTransport(gitlabURL, gitlabRelativeURLRoot)
+		transport, host = buildSocketTransport(dialer, gitlabURL, gitlabRelativeURLRoot)
 	case strings.HasPrefix(gitlabURL, httpProtocol):
-		transport, host = buildHTTPTransport(gitlabURL)
+		transport, host = buildHTTPTransport(dialer, gitlabURL)
 	case strings.HasPrefix(gitlabURL, httpsProtocol):
 		err = validateCaFile(caFile)
 		if err != nil {
 			return nil, err
 		}
-		transport, host, err = buildHTTPSTransport(*hcc, gitlabURL)
+		transport, host, err = buildHTTPSTransport(dialer, *hcc, gitlabURL)
 		if err != nil {
 			return nil, err
 		}
@@ -239,14 +242,13 @@ func IsSystemErrorStatus(code int) bool {
 	return IsFollowedRedirect(code) || code == http.StatusBadRequest || code >= 500
 }
 
-func buildSocketTransport(gitlabURL, gitlabRelativeURLRoot string) (*http.Transport, string) {
+func buildSocketTransport(dialer *net.Dialer, gitlabURL, gitlabRelativeURLRoot string) (*http.Transport, string) {
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
 
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: DialTimeout}).DialContext(ctx, "unix", socketPath)
+			return dialer.DialContext(ctx, "unix", socketPath)
 		},
-		TLSHandshakeTimeout: TLSHandshakeTimeout,
 	}
 
 	host := socketBaseURL
@@ -258,7 +260,7 @@ func buildSocketTransport(gitlabURL, gitlabRelativeURLRoot string) (*http.Transp
 	return transport, host
 }
 
-func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, string, error) {
+func buildHTTPSTransport(dialer *net.Dialer, hcc httpClientCfg, gitlabURL string) (*http.Transport, string, error) {
 	certPool, err := systemCertPool()
 	if err != nil {
 		certPool = x509.NewCertPool()
@@ -298,9 +300,8 @@ func buildHTTPSTransport(hcc httpClientCfg, gitlabURL string) (*http.Transport, 
 	}
 
 	transport := &http.Transport{
-		DialContext:         DialContext,
-		TLSClientConfig:     tlsConfig,
-		TLSHandshakeTimeout: TLSHandshakeTimeout,
+		DialContext:     dialer.DialContext,
+		TLSClientConfig: tlsConfig,
 	}
 
 	return transport, gitlabURL, nil
@@ -313,19 +314,29 @@ func addCertToPool(certPool *x509.CertPool, fileName string) {
 	}
 }
 
-func buildHTTPTransport(gitlabURL string) (*http.Transport, string) {
+func buildHTTPTransport(dialer *net.Dialer, gitlabURL string) (*http.Transport, string) {
 	return &http.Transport{
-		DialContext:         DialContext,
-		TLSHandshakeTimeout: TLSHandshakeTimeout,
-		ForceAttemptHTTP2:   true,
+		DialContext: dialer.DialContext,
+		// A custom DialContext turns off HTTP/2, which Cells-routed https:// requests use.
+		ForceAttemptHTTP2: true,
 	}, gitlabURL
 }
 
 // ReadTimeout returns the HTTP read timeout for the configured seconds.
 // Zero or values that would overflow time.Duration fall back to the 300s default.
 func ReadTimeout(timeoutSeconds uint64) time.Duration {
-	if timeoutSeconds == 0 || timeoutSeconds > maxReadTimeoutSeconds {
-		return defaultReadTimeoutSeconds * time.Second
+	return timeoutOrDefault(timeoutSeconds, defaultReadTimeoutSeconds*time.Second)
+}
+
+// ConnectTimeout returns the connection timeout for the configured seconds.
+// Zero or values that would overflow time.Duration fall back to the 5s default.
+func ConnectTimeout(timeoutSeconds uint64) time.Duration {
+	return timeoutOrDefault(timeoutSeconds, defaultConnectTimeoutSeconds*time.Second)
+}
+
+func timeoutOrDefault(timeoutSeconds uint64, fallback time.Duration) time.Duration {
+	if timeoutSeconds == 0 || timeoutSeconds > maxTimeoutSeconds {
+		return fallback
 	}
 
 	return time.Duration(timeoutSeconds) * time.Second

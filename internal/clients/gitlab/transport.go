@@ -33,29 +33,29 @@ const (
 //     not understand this scheme, so the DialContext is overridden to open a
 //     unix socket, and the URL is rewritten to http://unix/… so that the
 //     net/http request machinery produces valid Host headers.
-//   - http:// — plain TCP, dialed with client.DialContext.
+//   - http:// — plain TCP; HTTP/2 stays on for Cells-routed https:// requests.
 //   - https:// — TLS with optional custom CA bundle; see buildHTTPSTransport.
 //
-// Every scheme bounds dialing (client.DialTimeout per resolved address or
-// socket connect) and the TLS handshake (client.TLSHandshakeTimeout), leaving
-// more room for retries within short caller deadlines.
+// Every scheme bounds each connection attempt, DNS lookup included, with
+// client.ConnectTimeout, leaving room for retries within short caller deadlines.
 //
 // The returned transport is passed to httpclient.NewWithConfig as
 // Config.Transport, which layers LabKit's OTel tracing and structured logging
 // on top of it.
 func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
+	dialer := &net.Dialer{Timeout: client.ConnectTimeout(cfg.ConnectTimeoutSeconds)}
 	switch {
 	case strings.HasPrefix(cfg.GitlabURL, unixSocketProtocol):
-		t, host := buildSocketTransport(cfg.GitlabURL, cfg.RelativeURLRoot)
+		t, host := buildSocketTransport(dialer, cfg.GitlabURL, cfg.RelativeURLRoot)
 		return t, host, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpProtocol):
 		return &http.Transport{
-			DialContext:         client.DialContext,
-			TLSHandshakeTimeout: client.TLSHandshakeTimeout,
-			ForceAttemptHTTP2:   true,
+			DialContext: dialer.DialContext,
+			// A custom DialContext turns off HTTP/2, which Cells-routed https:// requests use.
+			ForceAttemptHTTP2: true,
 		}, cfg.GitlabURL, nil
 	case strings.HasPrefix(cfg.GitlabURL, httpsProtocol):
-		t, err := buildHTTPSTransport(cfg)
+		t, err := buildHTTPSTransport(dialer, cfg)
 		if err != nil {
 			return nil, "", err
 		}
@@ -72,13 +72,12 @@ func buildTransport(cfg *Config) (http.RoundTripper, string, error) {
 // supplied by net/http and always opens the socket path extracted from the
 // original http+unix:// URL, which is the same approach used by the existing
 // client package.
-func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper, string) {
+func buildSocketTransport(dialer *net.Dialer, gitlabURL, relativeURLRoot string) (http.RoundTripper, string) {
 	socketPath := strings.TrimPrefix(gitlabURL, unixSocketProtocol)
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: client.DialTimeout}).DialContext(ctx, "unix", socketPath)
+			return dialer.DialContext(ctx, "unix", socketPath)
 		},
-		TLSHandshakeTimeout: client.TLSHandshakeTimeout,
 	}
 	host := socketBaseURL
 	if r := strings.Trim(relativeURLRoot, "/"); r != "" {
@@ -97,7 +96,7 @@ func buildSocketTransport(gitlabURL, relativeURLRoot string) (http.RoundTripper,
 // An error is returned if a specified CA file cannot be read or if it contains
 // no valid PEM certificates, making misconfigured TLS explicit at startup
 // rather than failing silently at connection time.
-func buildHTTPSTransport(cfg *Config) (http.RoundTripper, error) {
+func buildHTTPSTransport(dialer *net.Dialer, cfg *Config) (http.RoundTripper, error) {
 	certPool, err := x509.SystemCertPool()
 	if err != nil {
 		certPool = x509.NewCertPool()
@@ -111,12 +110,11 @@ func buildHTTPSTransport(cfg *Config) (http.RoundTripper, error) {
 	}
 
 	return &http.Transport{
-		DialContext: client.DialContext,
+		DialContext: dialer.DialContext,
 		TLSClientConfig: &tls.Config{
 			RootCAs:    certPool,
 			MinVersion: tls.VersionTLS12,
 		},
-		TLSHandshakeTimeout: client.TLSHandshakeTimeout,
 	}, nil
 }
 

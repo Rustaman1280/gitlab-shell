@@ -23,7 +23,7 @@ func New(cfg *config.Config) (*Deps, error) {
 		cfg.HTTPSettings.CaFile,
 		cfg.HTTPSettings.CaPath,
 		cfg.HTTPSettings.ReadTimeoutSeconds,
-		nil,
+		[]client.HTTPClientOpt{client.WithConnectTimeout(cfg.HTTPSettings.ConnectTimeoutSeconds)},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("error creating http client: %w", err)

@@ -2,57 +2,76 @@ package client
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-retryablehttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
 )
 
-func TestBuildTransportTimeouts(t *testing.T) {
-	cases := []struct {
-		name             string
-		build            func(t *testing.T) *http.Transport
-		wantSharedDialer bool
-	}{
-		{name: "http", wantSharedDialer: true, build: func(*testing.T) *http.Transport {
-			transport, _ := buildHTTPTransport("http://localhost:3000")
-			return transport
-		}},
-		{name: "https", wantSharedDialer: true, build: func(t *testing.T) *http.Transport {
-			transport, _, err := buildHTTPSTransport(httpClientCfg{}, "https://localhost:3000")
+func TestConnectTimeoutBoundsDNSAndDial(t *testing.T) {
+	stallDNS(t)
+
+	for _, url := range []string{"http://gitlab.invalid.:8181", "https://gitlab.invalid.:8181"} {
+		t.Run(url, func(t *testing.T) {
+			httpClient, err := NewHTTPClientWithOpts(url, "", "", "", 0, []HTTPClientOpt{
+				WithConnectTimeout(1),
+				WithHTTPRetryOpts(0, 0, 0),
+			})
 			require.NoError(t, err)
-			require.NotNil(t, transport.TLSClientConfig)
-			assert.Equal(t, uint16(tls.VersionTLS12), transport.TLSClientConfig.MinVersion)
-			return transport
-		}},
-		{name: "unix", build: func(*testing.T) *http.Transport {
-			transport, _ := buildSocketTransport("http+unix:///tmp/x.sock", "")
-			return transport
-		}},
-	}
+			// Ends a stalled lookup if the connect timeout stops working.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			request, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, url+"/check", nil)
+			require.NoError(t, err)
+			start := time.Now()
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			transport := tc.build(t)
-
-			if tc.wantSharedDialer {
-				assert.Equal(t, reflect.ValueOf(DialContext).Pointer(), reflect.ValueOf(transport.DialContext).Pointer())
-			} else {
-				assert.NotNil(t, transport.DialContext)
+			response, err := httpClient.RetryableHTTP.Do(request)
+			if response != nil {
+				defer response.Body.Close()
 			}
-			assert.Equal(t, 5*time.Second, transport.TLSHandshakeTimeout)
+
+			var netError net.Error
+			require.ErrorAs(t, err, &netError)
+			assert.True(t, netError.Timeout())
+			assert.Less(t, time.Since(start), 3*time.Second)
 		})
+	}
+}
+
+func TestConnectTimeout(t *testing.T) {
+	defaultTimeout := defaultConnectTimeoutSeconds * time.Second
+	for seconds, expected := range map[uint64]time.Duration{
+		0:                     defaultTimeout,
+		2:                     2 * time.Second,
+		maxTimeoutSeconds + 1: defaultTimeout,
+	} {
+		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
+			require.Equal(t, expected, ConnectTimeout(seconds))
+		})
+	}
+}
+
+// stallDNS makes every lookup hang until its context ends.
+func stallDNS(t *testing.T) {
+	originalResolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = originalResolver })
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
 	}
 }
 
@@ -64,7 +83,7 @@ func TestHTTPClientRoutedHTTPSUsesHTTP2(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 
-	transport, host := buildHTTPTransport("http://localhost")
+	transport, host := buildHTTPTransport(&net.Dialer{}, "http://localhost")
 	transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	defer transport.CloseIdleConnections()
 
@@ -95,10 +114,10 @@ func TestReadTimeout(t *testing.T) {
 func TestReadTimeoutBounds(t *testing.T) {
 	defaultTimeout := defaultReadTimeoutSeconds * time.Second
 	for seconds, expected := range map[uint64]time.Duration{
-		0:                         defaultTimeout,
-		maxReadTimeoutSeconds:     time.Duration(maxReadTimeoutSeconds) * time.Second,
-		maxReadTimeoutSeconds + 1: defaultTimeout,
-		math.MaxUint64:            defaultTimeout,
+		0:                     defaultTimeout,
+		maxTimeoutSeconds:     time.Duration(maxTimeoutSeconds) * time.Second,
+		maxTimeoutSeconds + 1: defaultTimeout,
+		math.MaxUint64:        defaultTimeout,
 	} {
 		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
 			require.Equal(t, expected, ReadTimeout(seconds))

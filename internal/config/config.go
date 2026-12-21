@@ -63,11 +63,12 @@ type ServerConfig struct {
 
 // HTTPSettingsConfig are HTTP related settings
 type HTTPSettingsConfig struct {
-	User               string `yaml:"user"`
-	Password           string `yaml:"password"`
-	ReadTimeoutSeconds uint64 `yaml:"read_timeout"`
-	CaFile             string `yaml:"ca_file"`
-	CaPath             string `yaml:"ca_path"`
+	User                  string `yaml:"user"`
+	Password              string `yaml:"password"`
+	ReadTimeoutSeconds    uint64 `yaml:"read_timeout"`
+	ConnectTimeoutSeconds uint64 `yaml:"connect_timeout"`
+	CaFile                string `yaml:"ca_file"`
+	CaPath                string `yaml:"ca_path"`
 }
 
 // LFSConfig contains Git LFS protocol settings.
@@ -177,7 +178,7 @@ func (c *Config) HTTPClient() (*client.HTTPClient, error) {
 			c.HTTPSettings.CaFile,
 			c.HTTPSettings.CaPath,
 			c.HTTPSettings.ReadTimeoutSeconds,
-			nil,
+			[]client.HTTPClientOpt{client.WithConnectTimeout(c.HTTPSettings.ConnectTimeoutSeconds)},
 		)
 		if err != nil {
 			c.httpClientErr = err
