@@ -71,6 +71,10 @@ type Config struct {
 	// ReadTimeoutSeconds is the HTTP read timeout in seconds. Zero or values
 	// that would overflow time.Duration fall back to the 300s default.
 	ReadTimeoutSeconds uint64
+	// ConnectTimeoutSeconds bounds each connection attempt, DNS lookup
+	// included. Zero or values that would overflow time.Duration fall back to
+	// the 5s default.
+	ConnectTimeoutSeconds uint64
 }
 
 // Client is an HTTP client for the GitLab internal API.

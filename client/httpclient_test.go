@@ -6,15 +6,100 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-retryablehttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
 )
+
+func TestConnectTimeoutBoundsDNSAndDial(t *testing.T) {
+	stallDNS(t)
+
+	for _, url := range []string{"http://gitlab.invalid.:8181", "https://gitlab.invalid.:8181"} {
+		t.Run(url, func(t *testing.T) {
+			httpClient, err := NewHTTPClientWithOpts(url, "", "", "", 0, []HTTPClientOpt{
+				WithConnectTimeout(1),
+				WithHTTPRetryOpts(0, 0, 0),
+			})
+			require.NoError(t, err)
+			// Ends a stalled lookup if the connect timeout stops working.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			request, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, url+"/check", nil)
+			require.NoError(t, err)
+			start := time.Now()
+
+			response, err := httpClient.RetryableHTTP.Do(request)
+			if response != nil {
+				defer response.Body.Close()
+			}
+
+			var netError net.Error
+			require.ErrorAs(t, err, &netError)
+			assert.True(t, netError.Timeout())
+			assert.Less(t, time.Since(start), 3*time.Second)
+		})
+	}
+}
+
+func TestConnectTimeout(t *testing.T) {
+	defaultTimeout := defaultConnectTimeoutSeconds * time.Second
+	for seconds, expected := range map[uint64]time.Duration{
+		0:                     defaultTimeout,
+		2:                     2 * time.Second,
+		maxTimeoutSeconds + 1: defaultTimeout,
+	} {
+		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
+			require.Equal(t, expected, ConnectTimeout(seconds))
+		})
+	}
+}
+
+// stallDNS makes every lookup hang until its context ends.
+func stallDNS(t *testing.T) {
+	originalResolver := net.DefaultResolver
+	t.Cleanup(func() { net.DefaultResolver = originalResolver })
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	}
+}
+
+func TestHTTPClientRoutedHTTPSUsesHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	transport, host := buildHTTPTransport(&net.Dialer{}, "http://localhost")
+	transport.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	defer transport.CloseIdleConnections()
+
+	httpClient, err := NewHTTPClientWithOpts(host, "", "", "", 1, nil)
+	require.NoError(t, err)
+	httpClient.RetryableHTTP.HTTPClient.Transport = NewTransport(transport)
+	client, err := NewGitlabNetClient("", "", "test-secret", httpClient)
+	require.NoError(t, err)
+
+	response, err := client.WithHost(server.URL).Get(t.Context(), "/check")
+	require.NoError(t, err)
+	defer response.Body.Close()
+
+	assert.Equal(t, 2, response.ProtoMajor)
+	assert.Equal(t, "h2", response.TLS.NegotiatedProtocol)
+}
 
 func TestReadTimeout(t *testing.T) {
 	expectedSeconds := uint64(300)
@@ -29,10 +114,10 @@ func TestReadTimeout(t *testing.T) {
 func TestReadTimeoutBounds(t *testing.T) {
 	defaultTimeout := defaultReadTimeoutSeconds * time.Second
 	for seconds, expected := range map[uint64]time.Duration{
-		0:                         defaultTimeout,
-		maxReadTimeoutSeconds:     time.Duration(maxReadTimeoutSeconds) * time.Second,
-		maxReadTimeoutSeconds + 1: defaultTimeout,
-		math.MaxUint64:            defaultTimeout,
+		0:                     defaultTimeout,
+		maxTimeoutSeconds:     time.Duration(maxTimeoutSeconds) * time.Second,
+		maxTimeoutSeconds + 1: defaultTimeout,
+		math.MaxUint64:        defaultTimeout,
 	} {
 		t.Run(fmt.Sprint(seconds), func(t *testing.T) {
 			require.Equal(t, expected, ReadTimeout(seconds))
