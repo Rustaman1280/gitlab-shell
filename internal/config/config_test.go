@@ -87,7 +87,7 @@ func TestNewFromDir(t *testing.T) {
 	require.Equal(t, 10*time.Second, time.Duration(cfg.Server.GracePeriod))
 	require.Equal(t, 1*time.Minute, time.Duration(cfg.Server.ClientAliveInterval))
 	require.Equal(t, 500*time.Millisecond, time.Duration(cfg.Server.ProxyHeaderTimeout))
-	require.Equal(t, 10*time.Minute, time.Duration(cfg.Server.WriteProgressTimeout))
+	require.Zero(t, cfg.Server.WriteProgressTimeout)
 }
 
 func TestWriteProgressTimeoutConfig(t *testing.T) {

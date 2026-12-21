@@ -134,7 +134,7 @@ var (
 		ClientAliveInterval:     YamlDuration(15 * time.Second),
 		ProxyHeaderTimeout:      YamlDuration(500 * time.Millisecond),
 		LoginGraceTime:          YamlDuration(60 * time.Second),
-		WriteProgressTimeout:    YamlDuration(10 * time.Minute),
+		WriteProgressTimeout:    0,
 		ReadinessProbe:          "/start",
 		LivenessProbe:           "/health",
 		HostKeyFiles: []string{
