@@ -82,13 +82,14 @@ func (c *Command) runCheckOldClient(ctx context.Context) (*healthcheck.Response,
 // runCheckNewClient uses the new internal/clients/gitlab healthcheck client.
 func (c *Command) runCheckNewClient(ctx context.Context) (*healthcheck.Response, error) {
 	newClient, err := gitlab.New(&gitlab.Config{
-		GitlabURL:          c.Config.GitlabURL,
-		User:               c.Config.HTTPSettings.User,
-		Password:           c.Config.HTTPSettings.Password,
-		Secret:             c.Config.Secret,
-		CaFile:             c.Config.HTTPSettings.CaFile,
-		CaPath:             c.Config.HTTPSettings.CaPath,
-		ReadTimeoutSeconds: c.Config.HTTPSettings.ReadTimeoutSeconds,
+		GitlabURL:             c.Config.GitlabURL,
+		User:                  c.Config.HTTPSettings.User,
+		Password:              c.Config.HTTPSettings.Password,
+		Secret:                c.Config.Secret,
+		CaFile:                c.Config.HTTPSettings.CaFile,
+		CaPath:                c.Config.HTTPSettings.CaPath,
+		ReadTimeoutSeconds:    c.Config.HTTPSettings.ReadTimeoutSeconds,
+		ConnectTimeoutSeconds: c.Config.HTTPSettings.ConnectTimeoutSeconds,
 	})
 	if err != nil {
 		return nil, err

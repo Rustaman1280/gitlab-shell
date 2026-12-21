@@ -22,6 +22,7 @@ gitlab_url: "http+unix://%2Fhome%2Fgit%2Fgitlab%2Ftmp%2Fsockets%2Fgitlab-workhor
 # See installation.md#using-https for additional HTTPS configuration details.
 http_settings:
 #  read_timeout: 300
+#  connect_timeout: 5
 #  user: someone
 #  password: somepass
 #  ca_file: /etc/ssl/cert.pem
