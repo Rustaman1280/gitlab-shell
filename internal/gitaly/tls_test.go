@@ -248,7 +248,9 @@ func TestMain(m *testing.M) {
 }
 
 func TestHandshakeWithServerRequiringCertificate(t *testing.T) {
-	dial := func(c *Client, address string) {
+	dial := func(t *testing.T, c *Client, address string) {
+		t.Helper()
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -266,7 +268,7 @@ func TestHandshakeWithServerRequiringCertificate(t *testing.T) {
 		c := newClient()
 		require.NoError(t, c.Configure(Config{CertFile: certPath, KeyFile: keyPath}))
 
-		dial(c, address)
+		dial(t, c, address)
 
 		select {
 		case cn := <-peers:
@@ -284,7 +286,7 @@ func TestHandshakeWithServerRequiringCertificate(t *testing.T) {
 		c := newClient()
 		require.NoError(t, c.Configure(Config{CertFile: certPath, KeyFile: keyPath}))
 
-		dial(c, address)
+		dial(t, c, address)
 
 		require.Empty(t, peers)
 	})
@@ -292,7 +294,7 @@ func TestHandshakeWithServerRequiringCertificate(t *testing.T) {
 	t.Run("certificate not configured", func(t *testing.T) {
 		address, peers := startMutualTLSListener(t, trustedServerCert, trustedServerKey)
 
-		dial(newClient(), address)
+		dial(t, newClient(), address)
 
 		require.Empty(t, peers)
 	})
