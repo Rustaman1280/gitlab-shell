@@ -113,6 +113,7 @@ func RequireMetadata(t *testing.T, server *testserver.TestGitalyServer, expected
 	expectedMetadata := map[string]string{
 		"gitaly-feature-cache_invalidator":        "true",
 		"gitaly-feature-inforef_uploadpack_cache": "false",
+		"gitlab-egress-root-namespace-id":         "42",
 		"x-gitlab-client-name":                    "gitlab-shell-tests-" + expected.ClientNameSuffix,
 		"key_id":                                  "123",
 		"user_id":                                 "user-1",
@@ -124,7 +125,10 @@ func RequireMetadata(t *testing.T, server *testserver.TestGitalyServer, expected
 		require.Len(t, actual, 1)
 		require.Equal(t, value, actual[0])
 	}
+	// requesthandlers sends these keys too. They don't match a forwarded prefix,
+	// so Gitaly must not receive them.
 	require.Empty(t, server.ReceivedMD["some-other-feature-flag"])
+	require.Empty(t, server.ReceivedMD["some-other-call-metadata"])
 
 	actualCorrelationID := server.ReceivedMD["x-gitlab-correlation-id"]
 	require.Len(t, actualCorrelationID, 1)

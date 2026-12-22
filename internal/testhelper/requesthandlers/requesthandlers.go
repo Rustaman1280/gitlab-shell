@@ -63,6 +63,13 @@ func BuildAllowedWithGitalyHandlersAndRetryConfig(t *testing.T, gitalyAddress st
 			"features": map[string]string{
 				"gitaly-feature-cache_invalidator":        "true",
 				"gitaly-feature-inforef_uploadpack_cache": "false",
+				// Not a Gitaly feature flag, so gitlab-shell drops it.
+				"some-other-feature-flag": "dropped",
+			},
+			"call_metadata": map[string]string{
+				"gitlab-egress-root-namespace-id": "42",
+				// Not an egress key, so gitlab-shell drops it.
+				"some-other-call-metadata": "dropped",
 			},
 		},
 	}
