@@ -38,7 +38,7 @@ allow_larger_keys = false
 # FIPS build, so pinning it is both irrelevant and environment-dependent.
 
 # The host key types that must match exactly (order matters).
-host keys = rsa-sha2-256, rsa-sha2-512, ssh-rsa, ecdsa-sha2-nistp256, ssh-ed25519
+host keys = rsa-sha2-256, rsa-sha2-512, ssh-rsa, ecdsa-sha2-nistp256, ssh-ed25519, ssh-mldsa44-ed25519
 
 # The key exchange algorithms that must match exactly (order matters).
 key exchanges = mlkem768x25519-sha256, curve25519-sha256, curve25519-sha256@libssh.org, ecdh-sha2-nistp256, ecdh-sha2-nistp384, ecdh-sha2-nistp521, diffie-hellman-group14-sha256, diffie-hellman-group14-sha1, kex-strict-s-v00@openssh.com

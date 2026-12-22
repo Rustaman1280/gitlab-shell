@@ -22,6 +22,7 @@ gitlab_url: "http+unix://%2Fhome%2Fgit%2Fgitlab%2Ftmp%2Fsockets%2Fgitlab-workhor
 # See installation.md#using-https for additional HTTPS configuration details.
 http_settings:
 #  read_timeout: 300
+#  connect_timeout: 5
 #  user: someone
 #  password: somepass
 #  ca_file: /etc/ssl/cert.pem
@@ -88,10 +89,11 @@ sshd:
   # The endpoint that returns 200 OK if the server is alive. Defaults to "/health".
   liveness_probe: "/health"
   # In FIPS mode, gitlab-sshd accepts only FIPS-approved algorithms, so names such
-  # as curve25519-sha256, chacha20-poly1305@openssh.com, ssh-rsa and
-  # ssh-mldsa44-ed25519 are ignored with a warning. gitlab-sshd still starts
-  # while each list keeps at least one approved name; a list whose names are all
-  # rejected fails at startup.
+  # as curve25519-sha256, chacha20-poly1305@openssh.com, and ssh-rsa are
+  # ignored with a warning. A build without ML-DSA (Go 1.26, or
+  # GOFIPS140=v1.0.0) also ignores ssh-mldsa44-ed25519 with a warning.
+  # gitlab-sshd still starts while each list keeps at least one approved name; a
+  # list whose names are all rejected fails at startup.
   # Specifies the available message authentication code algorithms that are used for protecting data integrity
   # macs: [hmac-sha2-512-etm@openssh.com, hmac-sha2-256-etm@openssh.com]
   # Specifies the available Key Exchange algorithms

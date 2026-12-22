@@ -11,8 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -71,6 +71,10 @@ type Config struct {
 	// ReadTimeoutSeconds is the HTTP read timeout in seconds. Zero or values
 	// that would overflow time.Duration fall back to the 300s default.
 	ReadTimeoutSeconds uint64
+	// ConnectTimeoutSeconds bounds each connection attempt, DNS lookup
+	// included. Zero or values that would overflow time.Duration fall back to
+	// the 5s default.
+	ConnectTimeoutSeconds uint64
 }
 
 // Client is an HTTP client for the GitLab internal API.
@@ -115,6 +119,14 @@ func New(cfg *Config) (*Client, error) {
 		Timeout:   client.ReadTimeout(cfg.ReadTimeoutSeconds),
 	})
 
+	// Never follow redirects. The shell JWT, basic auth credentials and the
+	// request body must not be replayed to a redirect target, which may be on
+	// another host. Mirrors the legacy client in client/httpclient.go. The 3xx
+	// response is converted into an error in do().
+	inner.HTTPClient().CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
 	return &Client{
 		inner:    inner,
 		host:     host,
@@ -155,7 +167,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 	if err != nil {
 		return nil, err
 	}
-	url := strings.TrimSuffix(c.host, "/") + normalized
+	reqURL := strings.TrimSuffix(c.host, "/") + normalized
 
 	var (
 		bodyReader io.Reader
@@ -170,7 +182,7 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 		bodyReader = bytes.NewReader(encoded)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +204,49 @@ func (c *Client) do(ctx context.Context, method, apiPath string, data any) (*htt
 
 	resp, err := c.inner.DoWithRetry(req, defaultRetryConfig)
 	if err != nil {
-		slog.ErrorContext(ctx, "Internal API unreachable", lablog.ErrorMessage(err.Error()))
+		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API unreachable",
+			lablog.HTTPMethod(method),
+			lablog.HTTPURL(loggableURL(req)),
+			lablog.ErrorMessage(loggableError(err)),
+		)
 		return nil, client.NewTransportAPIError("Internal API unreachable", err)
 	}
+
+	// Redirects are not followed (see New). Surface them as system errors so
+	// callers never mistake a redirect response for a successful one. 300 is
+	// intentionally excluded: the internal API uses it for custom actions.
+	if client.IsFollowedRedirect(resp.StatusCode) {
+		_ = resp.Body.Close()
+		lablog.FromContext(ctx).ErrorContext(ctx, "Internal API returned redirect",
+			lablog.HTTPMethod(method),
+			lablog.HTTPURL(loggableURL(req)),
+			lablog.HTTPStatusCode(resp.StatusCode),
+		)
+		return nil, client.NewRedirectError(resp)
+	}
 	return resp, nil
+}
+
+// loggableURL returns the request URL without userinfo, query string and
+// fragment. The http_url log field must carry scheme, host and path only, and
+// internal API callers put usernames, key IDs and keys in the query.
+func loggableURL(req *http.Request) string {
+	u := *req.URL
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+// loggableError returns the message of err without the request URL. The
+// net/http client wraps transport failures in a *url.Error whose message embeds
+// the full URL, query string included, which would defeat loggableURL.
+func loggableError(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err.Error()
+	}
+	return err.Error()
 }
 
 // setHeaders stamps every outbound request with the three auth/identity
