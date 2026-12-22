@@ -142,6 +142,9 @@ pat:
 
 # Client certificate presented to Gitaly (mutual TLS). Set both keys or neither.
 # Servers are verified against the system roots; ca_file and server_name are not supported.
+# gitlab-sshd reads the pair once at startup, so restart it after rotating the files.
+# gitlab-shell runs once per SSH connection and reads them each time. Expiry is not
+# checked here; Gitaly refuses an expired certificate.
 #
 # gitaly:
 #   cert_file: /etc/gitlab-shell/gitaly-client.crt
