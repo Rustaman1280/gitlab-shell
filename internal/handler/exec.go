@@ -93,7 +93,7 @@ func (gc *GitalyCommand) RunGitalyCommand(ctx context.Context, handler GitalyHan
 		return err
 	}
 
-	childCtx := withOutgoingMetadata(ctx, gc.Response.Gitaly.Features)
+	childCtx := withOutgoingMetadata(ctx, gc.Response.Gitaly.Features, gc.Response.Gitaly.CallMetadata)
 	exitStatus, err := handler(childCtx, conn)
 
 	if err != nil {
@@ -150,16 +150,35 @@ func (gc *GitalyCommand) LogExecution(ctx context.Context, repository *pb.Reposi
 	log.FromContext(ctx).InfoContext(ctx, "executing git command", attrs...)
 }
 
-func withOutgoingMetadata(ctx context.Context, features map[string]string) context.Context {
+// The key prefixes withOutgoingMetadata forwards.
+const (
+	featureFlagPrefix = "gitaly-feature-"
+	// egressPrefix marks the keys that carry the root namespace's Git egress
+	// limit, which gitway reads to count and limit clones and fetches.
+	egressPrefix = "gitlab-egress-"
+)
+
+// withOutgoingMetadata sends Gitaly the feature flags and call metadata from
+// Rails' /allowed response, keeping only gitaly-feature- keys from features
+// and gitlab-egress- keys from callMetadata. Neither map comes from the SSH
+// client.
+func withOutgoingMetadata(ctx context.Context, features, callMetadata map[string]string) context.Context {
 	md := metadata.New(nil)
-	for k, v := range features {
-		if !strings.HasPrefix(k, "gitaly-feature-") {
+	appendKeysWithPrefix(md, features, featureFlagPrefix)
+	appendKeysWithPrefix(md, callMetadata, egressPrefix)
+
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+// appendKeysWithPrefix copies into md only the pairs whose key starts with
+// prefix.
+func appendKeysWithPrefix(md metadata.MD, pairs map[string]string, prefix string) {
+	for k, v := range pairs {
+		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
 		md.Append(k, v)
 	}
-
-	return metadata.NewOutgoingContext(ctx, md)
 }
 
 func (gc *GitalyCommand) getConn(ctx context.Context) (*grpc.ClientConn, error) {

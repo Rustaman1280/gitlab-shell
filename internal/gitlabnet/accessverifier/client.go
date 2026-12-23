@@ -47,6 +47,9 @@ type Gitaly struct {
 	Address  string            `json:"address"`
 	Token    string            `json:"token"`
 	Features map[string]string `json:"features"`
+	// CallMetadata is gRPC metadata Rails asks gitlab-shell to send with the
+	// Gitaly call, such as the root namespace's Git egress limit.
+	CallMetadata map[string]string `json:"call_metadata,omitempty"`
 	// RetryConfig is the gRPC retry policy Rails sends for Gitaly calls,
 	// nested under the "gitaly" key of the /allowed response.
 	RetryConfig json.RawMessage `json:"retry_config,omitempty"`
