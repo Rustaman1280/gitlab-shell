@@ -472,6 +472,22 @@ func TestParseErrorClassification(t *testing.T) {
 	}
 }
 
+func TestParseErrorSuccessStatuses(t *testing.T) {
+	for _, status := range []int{
+		http.StatusOK,
+		http.StatusNoContent,
+		http.StatusMultipleChoices,
+	} {
+		resp := &http.Response{
+			StatusCode: status,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+
+		require.NoError(t, ParseError(resp))
+	}
+}
+
 func TestParseErrorMessage(t *testing.T) {
 	for _, tc := range []struct {
 		desc    string
