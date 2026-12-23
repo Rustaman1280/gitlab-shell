@@ -632,7 +632,7 @@ func TestPipeRequestPropagatesUploadPackScanError(t *testing.T) {
 		request string
 	}{
 		{desc: "malformed length prefix", request: invalidLengthRequest},
-		{desc: "truncated packet", request: truncatedPacketRequest},
+		{desc: "truncated packet in the request body", request: truncatedPacketRequest},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			rw := &readwriter.ReadWriter{In: strings.NewReader(tc.request), Out: io.Discard}
