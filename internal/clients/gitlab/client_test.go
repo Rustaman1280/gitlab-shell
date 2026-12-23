@@ -595,6 +595,56 @@ func TestParseJSON_ErrorClassification(t *testing.T) {
 	}
 }
 
+func TestParseJSON_TooManyRequests(t *testing.T) {
+	const fallback = "This endpoint has been requested too many times. Try again later."
+
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{
+			name:    "nested message.error",
+			body:    `{"message":{"error":"Retry later"}}`,
+			wantMsg: "Retry later",
+		},
+		{
+			name:    "string message",
+			body:    `{"message":"Too many requests"}`,
+			wantMsg: "Too many requests",
+		},
+		{
+			name:    "empty body falls back to default message",
+			body:    "",
+			wantMsg: fallback,
+		},
+		{
+			name:    "empty message.error falls back to default message",
+			body:    `{"message":{"error":""}}`,
+			wantMsg: fallback,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+
+			err := gitlab.ParseJSON(resp, &struct{}{})
+
+			var apiErr *client.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.NotNil(t, apiErr)
+			require.Equal(t, tc.wantMsg, apiErr.Msg)
+			require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			require.False(t, apiErr.System)
+		})
+	}
+}
+
 // newRedirectTarget returns a server that records every request it receives.
 func newRedirectTarget(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
