@@ -497,6 +497,17 @@ var (
 	debugRefDeletionPacket = pktLine(strings.Repeat("a", 40) + " " + strings.Repeat("0", 40) + " refs/heads/debug\x00 report-status-v2 push-options")
 )
 
+const (
+	// Requests the pkt-line scanner cannot parse, shared by the push and pull
+	// read-error tests.
+	truncatedPacketRequest = "0010abc"
+	invalidLengthRequest   = "zzzz"
+
+	// scannerDecodeLength is the error text the splitter returns for a length
+	// prefix that is not hexadecimal.
+	scannerDecodeLength = "decode length"
+)
+
 func TestReadReceivePackRequestReadErrors(t *testing.T) {
 	for _, tc := range []struct {
 		desc     string
@@ -504,9 +515,9 @@ func TestReadReceivePackRequestReadErrors(t *testing.T) {
 		wantBody string
 		wantErr  error
 	}{
-		{desc: "truncated packet", request: "0010abc", wantErr: io.ErrUnexpectedEOF},
+		{desc: "truncated packet", request: truncatedPacketRequest, wantErr: io.ErrUnexpectedEOF},
 		{desc: "length header only", request: "0010", wantErr: io.ErrUnexpectedEOF},
-		{desc: "invalid length prefix", request: "zzzz", wantErr: strconv.ErrSyntax},
+		{desc: "invalid length prefix", request: invalidLengthRequest, wantErr: strconv.ErrSyntax},
 		{desc: "partial length prefix", request: "00", wantErr: io.ErrUnexpectedEOF},
 		{desc: "empty input", request: "", wantErr: io.ErrUnexpectedEOF},
 		{desc: "missing flush", request: debugRefUpdatePacket, wantBody: debugRefUpdatePacket, wantErr: io.ErrUnexpectedEOF},
@@ -562,10 +573,10 @@ func TestReadUploadPackRequestReadErrors(t *testing.T) {
 		wantBody string
 		wantErr  string
 	}{
-		{desc: "truncated packet", request: "0010abc", wantErr: "less than 16 bytes"},
-		{desc: "invalid length prefix", request: "zzzz", wantErr: "decode length"},
+		{desc: "truncated packet", request: truncatedPacketRequest, wantErr: "less than 16 bytes"},
+		{desc: "invalid length prefix", request: invalidLengthRequest, wantErr: scannerDecodeLength},
 		{desc: "partial length prefix", request: "00", wantErr: "incomplete length prefix"},
-		{desc: "error after a complete packet", request: wantPacket + "zzzz", wantBody: wantPacket, wantErr: "decode length"},
+		{desc: "error after a complete packet", request: wantPacket + invalidLengthRequest, wantBody: wantPacket, wantErr: scannerDecodeLength},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			w := &recordingBodyWriter{t: t}
@@ -620,8 +631,8 @@ func TestPipeRequestPropagatesUploadPackScanError(t *testing.T) {
 		desc    string
 		request string
 	}{
-		{desc: "malformed length prefix", request: "zzzz"},
-		{desc: "truncated packet", request: "0010abc"},
+		{desc: "malformed length prefix", request: invalidLengthRequest},
+		{desc: "truncated packet", request: truncatedPacketRequest},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
 			rw := &readwriter.ReadWriter{In: strings.NewReader(tc.request), Out: io.Discard}
