@@ -24,6 +24,7 @@ import (
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet/accessverifier"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/pktline"
 )
 
 const (
@@ -546,4 +547,113 @@ func TestReadReceivePackRequestWriteErrors(t *testing.T) {
 			assert.Equal(t, tc.wantBody, string(w.Bytes()))
 		})
 	}
+}
+
+// The pull path has to report a request the pkt-line scanner could not parse,
+// the way readReceivePackRequest does for a push. Closing the body as if the
+// request were complete sends the primary a truncated negotiation that looks
+// finished, and the failure shows up only as a confusing server-side error.
+func TestReadUploadPackRequestReadErrors(t *testing.T) {
+	wantPacket := pktLine("want " + strings.Repeat("a", 40) + " multi_ack\n")
+
+	for _, tc := range []struct {
+		desc     string
+		request  string
+		wantBody string
+		wantErr  string
+	}{
+		{desc: "truncated packet", request: "0010abc", wantErr: "less than 16 bytes"},
+		{desc: "invalid length prefix", request: "zzzz", wantErr: "decode length"},
+		{desc: "partial length prefix", request: "00", wantErr: "incomplete length prefix"},
+		{desc: "error after a complete packet", request: wantPacket + "zzzz", wantBody: wantPacket, wantErr: "decode length"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			w := &recordingBodyWriter{t: t}
+
+			readUploadPackRequest(strings.NewReader(tc.request), w)
+
+			assert.True(t, w.closed)
+			require.Error(t, w.closeErr)
+			assert.Contains(t, w.closeErr.Error(), tc.wantErr)
+			assert.Equal(t, tc.wantBody, string(w.Bytes()))
+		})
+	}
+}
+
+// A request that ends at a packet boundary is complete: the client either sent
+// `done` or ended its input, and the body closes without an error.
+func TestReadUploadPackRequestCompleteRequestClosesCleanly(t *testing.T) {
+	wantPacket := pktLine("want " + strings.Repeat("a", 40) + " multi_ack\n")
+	done := string(pktline.PktDone())
+
+	for _, tc := range []struct {
+		desc    string
+		request string
+	}{
+		{desc: "done ends the request", request: wantPacket + "0000" + done + "trailing"},
+		{desc: "input ends without done", request: wantPacket + "0000"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			w := &recordingBodyWriter{t: t}
+
+			readUploadPackRequest(strings.NewReader(tc.request), w)
+
+			assert.True(t, w.closed)
+			require.NoError(t, w.closeErr)
+		})
+	}
+}
+
+// The client-visible effect: when the scanner cannot parse the request, the
+// request body fails, so the caller sees the error instead of a request that
+// was sent as if it were complete.
+func TestPipeRequestPropagatesUploadPackScanError(t *testing.T) {
+	requestFn := func(_ context.Context, body io.Reader) (*http.Response, error) {
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return nil, err
+		}
+
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	for _, tc := range []struct {
+		desc    string
+		request string
+	}{
+		{desc: "malformed length prefix", request: "zzzz"},
+		{desc: "truncated packet", request: "0010abc"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			rw := &readwriter.ReadWriter{In: strings.NewReader(tc.request), Out: io.Discard}
+
+			err := pipeRequest(context.Background(), rw, readUploadPackRequest, requestFn)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "pktLineSplitter")
+		})
+	}
+}
+
+// Control: a complete request is sent and the call succeeds.
+func TestPipeRequestSendsCompleteUploadPackRequest(t *testing.T) {
+	wantPacket := pktLine("want " + strings.Repeat("a", 40) + " multi_ack\n")
+	var sent []byte
+
+	requestFn := func(_ context.Context, body io.Reader) (*http.Response, error) {
+		var err error
+		sent, err = io.ReadAll(body)
+		if err != nil {
+			return nil, err
+		}
+
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	rw := &readwriter.ReadWriter{
+		In:  strings.NewReader(wantPacket + "0000" + string(pktline.PktDone())),
+		Out: io.Discard,
+	}
+
+	require.NoError(t, pipeRequest(context.Background(), rw, readUploadPackRequest, requestFn))
+	assert.Equal(t, wantPacket+"0000"+string(pktline.PktDone())+"0000", string(sent))
 }
