@@ -39,6 +39,12 @@ const (
 	// ls-refs. Message matching is a stopgap until Gitaly returns Canceled for this case.
 	negotiationTimeoutError = "waiting for negotiation"
 
+	// egressLimitError matches gitway's ResourceExhausted refusal of a namespace that
+	// has used its Git egress limit (gitway's egress.RefusedMessage). The refusal is
+	// an expected outcome, but Gitaly returns the same code for a full or timed-out
+	// concurrency queue, which is a server fault, so the code alone isn't enough.
+	egressLimitError = "used its Git egress limit"
+
 	// brokenPipeError and copyResponseEOFError are error-message fragments seen
 	// when the client disconnects or aborts a transfer mid-stream. They differ in
 	// how they surface, which is why excludedFromSLI matches them differently:
@@ -316,6 +322,10 @@ func excludedFromSLI(msg string, code grpccodes.Code) bool {
 		}
 	case grpccodes.DeadlineExceeded:
 		if strings.Contains(msg, negotiationTimeoutError) {
+			return true
+		}
+	case grpccodes.ResourceExhausted:
+		if strings.Contains(msg, egressLimitError) {
 			return true
 		}
 	}

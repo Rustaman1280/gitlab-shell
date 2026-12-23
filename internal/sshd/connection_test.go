@@ -425,6 +425,21 @@ func TestTrackErrorSLIExclusions(t *testing.T) {
 			counted: true,
 		},
 		{
+			desc:    "gitway's egress limit refusal is not counted",
+			err:     grpcstatus.Error(grpccodes.ResourceExhausted, "This namespace has used its Git egress limit for the period, so new requests are refused until the next period starts."),
+			counted: false,
+		},
+		{
+			desc:    "Gitaly's concurrency limit (ResourceExhausted) is counted",
+			err:     grpcstatus.Error(grpccodes.ResourceExhausted, "maximum queue size reached"),
+			counted: true,
+		},
+		{
+			desc:    "egress limit message without ResourceExhausted is counted",
+			err:     grpcstatus.Error(grpccodes.Internal, "This namespace has used its Git egress limit for the period"),
+			counted: true,
+		},
+		{
 			desc:    "genuine internal server error is still counted",
 			err:     grpcstatus.Error(grpccodes.Internal, "running upload-pack: cmd wait: exit status 1"),
 			counted: true,
