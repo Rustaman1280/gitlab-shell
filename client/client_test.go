@@ -462,7 +462,7 @@ func TestParseErrorClassification(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
 
-			err := parseError(resp)
+			err := ParseError(resp)
 
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr)
@@ -577,7 +577,7 @@ func TestParseErrorMessage(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
 
-			err := parseError(resp)
+			err := ParseError(resp)
 
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr)

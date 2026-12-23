@@ -167,7 +167,11 @@ func NewRedirectError(resp *http.Response) *APIError {
 	)
 }
 
-func parseError(resp *http.Response) error {
+// ParseError inspects an HTTP response from the internal API and returns a
+// *APIError when the status indicates a failure or a disallowed redirect, or
+// nil for 2xx and non-redirect 3xx responses (such as 300 Multiple Choices).
+// It closes resp.Body when returning an error.
+func ParseError(resp *http.Response) error {
 	// Redirects are never followed for internal API requests (see
 	// NewHTTPClientWithOpts). If one of the redirect status codes that Go's
 	// client would otherwise follow comes back, the request was misrouted to a
@@ -250,7 +254,7 @@ func checkResponse(response *http.Response, respErr error) (*http.Response, erro
 	if response == nil || respErr != nil {
 		return nil, NewTransportAPIError(internalAPIUnreachable, respErr)
 	}
-	if err := parseError(response); err != nil {
+	if err := ParseError(response); err != nil {
 		return nil, err
 	}
 	return response, nil

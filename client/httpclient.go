@@ -195,7 +195,7 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 	// downgrades a POST to a GET and drops the body. That silently misroutes
 	// internal API requests (e.g. to a public host that bounces http->https),
 	// turning them into method-downgraded GETs that 404. Refuse to follow
-	// redirects so they surface as errors instead; parseError reports any
+	// redirects so they surface as errors instead; ParseError reports any
 	// status matching IsFollowedRedirect as a failure.
 	c.HTTPClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -236,7 +236,7 @@ func IsFollowedRedirect(code int) bool {
 //   - 5xx: server-side failure → system.
 //
 // Other 4xx responses (401/403/404/422/429) are expected policy responses.
-// parseError reuses this function so that error-level logging and the error-SLI
+// ParseError reuses this function so that error-level logging and the error-SLI
 // (APIError.System) classification agree.
 func IsSystemErrorStatus(code int) bool {
 	return IsFollowedRedirect(code) || code == http.StatusBadRequest || code >= 500
