@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/clients/apierror"
 )
 
 const (
@@ -195,7 +196,7 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 	// downgrades a POST to a GET and drops the body. That silently misroutes
 	// internal API requests (e.g. to a public host that bounces http->https),
 	// turning them into method-downgraded GETs that 404. Refuse to follow
-	// redirects so they surface as errors instead; ParseError reports any
+	// redirects so they surface as errors instead; parseError reports any
 	// status matching IsFollowedRedirect as a failure.
 	c.HTTPClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -215,13 +216,7 @@ func NewHTTPClientWithOpts(gitlabURL, gitlabRelativeURLRoot, caFile, caPath stri
 // follow them, and the GitLab internal API uses 300 for custom actions (e.g.
 // Geo) whose body must be parsed normally.
 func IsFollowedRedirect(code int) bool {
-	switch code {
-	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
-		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return true
-	default:
-		return false
-	}
+	return apierror.IsFollowedRedirect(code)
 }
 
 // IsSystemErrorStatus reports whether an HTTP status from the internal API
@@ -236,10 +231,10 @@ func IsFollowedRedirect(code int) bool {
 //   - 5xx: server-side failure → system.
 //
 // Other 4xx responses (401/403/404/422/429) are expected policy responses.
-// ParseError reuses this function so that error-level logging and the error-SLI
+// parseError reuses this function so that error-level logging and the error-SLI
 // (APIError.System) classification agree.
 func IsSystemErrorStatus(code int) bool {
-	return IsFollowedRedirect(code) || code == http.StatusBadRequest || code >= 500
+	return apierror.IsSystemErrorStatus(code)
 }
 
 func buildSocketTransport(dialer *net.Dialer, gitlabURL, gitlabRelativeURLRoot string) (*http.Transport, string) {

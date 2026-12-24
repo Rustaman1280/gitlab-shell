@@ -567,6 +567,8 @@ func TestParseJSON_ErrorClassification(t *testing.T) {
 			wantSystem: true,
 		},
 		{
+			// Client.do turns redirects into errors before ParseJSON runs; this
+			// case covers ParseJSON on its own.
 			name:       "302 redirect is a system error",
 			status:     http.StatusFound,
 			body:       "",

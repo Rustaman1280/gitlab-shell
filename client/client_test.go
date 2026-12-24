@@ -462,7 +462,7 @@ func TestParseErrorClassification(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
 
-			err := ParseError(resp)
+			err := parseError(resp)
 
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr)
@@ -484,11 +484,13 @@ func TestParseErrorSuccessStatuses(t *testing.T) {
 			Body:       io.NopCloser(strings.NewReader("")),
 		}
 
-		require.NoError(t, ParseError(resp))
+		require.NoError(t, parseError(resp))
 	}
 }
 
 func TestParseErrorMessage(t *testing.T) {
+	const tooManyRequestsFallback = "This endpoint has been requested too many times. Try again later."
+
 	for _, tc := range []struct {
 		desc    string
 		status  int
@@ -593,7 +595,7 @@ func TestParseErrorMessage(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(tc.body)),
 			}
 
-			err := ParseError(resp)
+			err := parseError(resp)
 
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr)
