@@ -64,7 +64,7 @@ func validate(id string, value string) error {
 		return fmt.Errorf("invalid key_id: %s", id)
 	}
 
-	if strings.Contains(value, "\n") {
+	if strings.ContainsAny(value, "\r\n") {
 		return fmt.Errorf("invalid value: %s", value)
 	}
 
