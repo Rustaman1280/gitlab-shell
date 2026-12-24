@@ -141,3 +141,15 @@ func TestToString(t *testing.T) {
 	result := keyLine.ToString()
 	require.Equal(t, `command="/tmp/bin/gitlab-shell key-1",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty public-key`, result)
 }
+
+func TestFailingKeyLineCarriageReturn(t *testing.T) {
+	cfg := &config.Config{RootDir: testTmpDir, SslCertDir: testCertDir}
+
+	pubResult, pubErr := NewPublicKeyLine("key", "public\rkey", cfg)
+	require.Empty(t, pubResult)
+	require.EqualError(t, pubErr, "invalid value: public\rkey")
+
+	priResult, priErr := NewPrincipalKeyLine("username", "principal\r1", cfg)
+	require.Empty(t, priResult)
+	require.EqualError(t, priErr, "invalid value: principal\r1")
+}
