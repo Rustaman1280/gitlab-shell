@@ -1,3 +1,5 @@
+// Package apierror parses and classifies error and redirect responses from the
+// GitLab internal API.
 package apierror
 
 import (
@@ -53,15 +55,27 @@ func IsSystemErrorStatus(code int) bool {
 	return IsFollowedRedirect(code) || code == http.StatusBadRequest || code >= 500
 }
 
+// RedirectMessage formats the error message for a disallowed internal API redirect.
+func RedirectMessage(resp *http.Response) string {
+	return fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location"))
+}
+
 // ParseError inspects an HTTP response from the internal API and returns a
 // *ParsedError when the status indicates a failure or a disallowed redirect, or
 // nil for 2xx and non-redirect 3xx responses (such as 300 Multiple Choices or
 // 304 Not Modified). It closes resp.Body when returning a non-nil error.
 func ParseError(resp *http.Response) *ParsedError {
+	// Redirects are never followed for internal API requests (see
+	// client.NewHTTPClientWithOpts). If one of the redirect status codes that Go's
+	// client would otherwise follow comes back, the request was misrouted to a
+	// host that wants to redirect us; surface it instead of treating it as
+	// success and silently parsing the redirect body. Note 300 Multiple Choices
+	// is NOT a redirect here: the internal API uses it for custom actions (e.g.
+	// Geo) and its body must be parsed normally.
 	if IsFollowedRedirect(resp.StatusCode) {
 		defer func() { _ = resp.Body.Close() }()
 		return &ParsedError{
-			Msg:        fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location")),
+			Msg:        RedirectMessage(resp),
 			StatusCode: resp.StatusCode,
 			System:     true,
 		}
@@ -82,6 +96,14 @@ func ParseError(resp *http.Response) *ParsedError {
 
 	parsedResponse := &errorResponse{}
 	if err := json.NewDecoder(resp.Body).Decode(parsedResponse); err != nil || parsedResponse.Message == "" {
+		// No structured message to interpret: the body is not JSON, or it is JSON
+		// without a "message" (for example {"error":"..."} or null), which would
+		// otherwise surface as an empty error. Classify by status code so this agrees
+		// with the transport-layer logging (IsSystemErrorStatus): only followed
+		// redirects, 400, and 5xx are treated as system failures. A non-system 4xx
+		// with an empty or unparseable body (e.g. a 404 for an unknown SSH key) is
+		// still an expected client/policy response and must not count toward the
+		// error SLIs.
 		return &ParsedError{
 			Msg:        fmt.Sprintf("Internal API error (%v)", resp.StatusCode),
 			StatusCode: resp.StatusCode,
@@ -89,6 +111,10 @@ func ParseError(resp *http.Response) *ParsedError {
 		}
 	}
 
+	// A decoded {"message":...} body is a structured response from the API.
+	// Classify via IsSystemErrorStatus so logging and SLI classification agree:
+	// followed redirects, 400, and 5xx are system failures; other 4xx (e.g. 403
+	// or 404) are expected policy responses.
 	return &ParsedError{
 		Msg:        parsedResponse.Message,
 		StatusCode: resp.StatusCode,

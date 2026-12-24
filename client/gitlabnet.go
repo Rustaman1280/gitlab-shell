@@ -162,7 +162,7 @@ func newRequest(ctx context.Context, method, host, path string, data interface{}
 // and the internal/clients/gitlab clients so that the message stays identical.
 func NewRedirectError(resp *http.Response) *APIError {
 	return NewSystemAPIError(
-		fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location")),
+		apierror.RedirectMessage(resp),
 		resp.StatusCode,
 	)
 }
