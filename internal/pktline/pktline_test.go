@@ -27,8 +27,8 @@ func TestScanner(t *testing.T) {
 	}{
 		{
 			desc: "happy path",
-			in:   "0010hello world!00000001000200030010hello world!",
-			out:  []string{pktlineHelloWorld, "0000", "0001", "0002", "0003", pktlineHelloWorld},
+			in:   "0010hello world!0000000100020010hello world!",
+			out:  []string{pktlineHelloWorld, "0000", "0001", "0002", pktlineHelloWorld},
 		},
 		{
 			desc: "large input",
@@ -50,6 +50,12 @@ func TestScanner(t *testing.T) {
 		{
 			desc: "short read in data, only prefix",
 			in:   "0010hello world!0005",
+			out:  []string{pktlineHelloWorld},
+			fail: true,
+		},
+		{
+			desc: "reserved length prefix",
+			in:   "0010hello world!0003",
 			out:  []string{pktlineHelloWorld},
 			fail: true,
 		},
@@ -99,7 +105,7 @@ func TestReadPacket(t *testing.T) {
 		{desc: "flush packet", input: "0000trailing", want: "0000"},
 		{desc: "delimiter packet", input: "0001trailing", want: "0001"},
 		{desc: "response end packet", input: "0002trailing", want: "0002"},
-		{desc: "reserved packet", input: "0003trailing", want: "0003"},
+		{desc: "reserved packet", input: "0003trailing", wantErr: errBadLineLength},
 		{desc: "data packet", input: "000Ahello\ntrailing", want: "000Ahello\n"},
 		{desc: "empty input", wantErr: io.EOF},
 		{desc: "incomplete prefix", input: "000", wantErr: io.ErrUnexpectedEOF},

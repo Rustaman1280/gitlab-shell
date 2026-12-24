@@ -20,6 +20,9 @@ func checkPacket(t *testing.T, pkt []byte) {
 		t.Fatalf("unparseable length prefix: %q", pkt)
 	}
 	if length < 4 {
+		if length == 3 {
+			t.Fatalf("reserved packet 0003 accepted: %q", pkt)
+		}
 		if len(pkt) != 4 {
 			t.Fatalf("magic packet with length %d has %d bytes", length, len(pkt))
 		}
@@ -32,7 +35,8 @@ func checkPacket(t *testing.T, pkt []byte) {
 
 // FuzzScanner checks the invariant that every packet the scanner returns
 // carries a length prefix that matches its own length, or is one of the
-// magic packets 0000-0003, which are exactly four bytes.
+// magic packets 0000-0002, which are exactly four bytes. The reserved
+// 0003 prefix is an error, never a packet.
 func FuzzScanner(f *testing.F) {
 	seeds := [][]byte{
 		[]byte("0000"),
@@ -40,6 +44,7 @@ func FuzzScanner(f *testing.F) {
 		[]byte("0014abc"),
 		[]byte("ffff"),
 		[]byte("0001" + "0009done\n"),
+		[]byte("0003"),
 		[]byte("zzzz"),
 		[]byte("0010"),
 		[]byte("+00000000"),
@@ -75,6 +80,7 @@ func FuzzReadPacket(f *testing.F) {
 	f.Add([]byte("0009done\n0000"))
 	f.Add([]byte("0004"))
 	f.Add([]byte("0000"))
+	f.Add([]byte("0003"))
 	f.Add([]byte("ffff"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		reader := bytes.NewReader(data)
