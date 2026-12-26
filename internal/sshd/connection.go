@@ -281,6 +281,12 @@ func (c *connection) trackError(ctx context.Context, err error) {
 		return
 	}
 
+	// Client-side channel write stalls are tracked via SshdWriteStallSessionsTotal
+	// and a dedicated write_stall log entry rather than the server-side error SLI.
+	if errors.Is(err, errWriteStall) {
+		return
+	}
+
 	msg := err.Error()
 	grpcCode := grpcstatus.Code(err)
 	if excludedFromSLI(msg, grpcCode) {

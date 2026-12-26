@@ -258,6 +258,7 @@ func (s *Server) handleConn(ctx context.Context, nconn net.Conn) {
 		session := &session{
 			cfg:                 s.Config,
 			channel:             channel,
+			conn:                sconn,
 			gitlabKeyID:         sconn.Permissions.Extensions["key-id"],
 			gitlabKrb5Principal: sconn.Permissions.Extensions["krb5principal"],
 			gitlabUsername:      sconn.Permissions.Extensions[certPermUsername],

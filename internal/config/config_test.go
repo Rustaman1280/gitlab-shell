@@ -67,6 +67,7 @@ func TestCustomPrometheusMetrics(t *testing.T) {
 		"gitlab_shell_sshd_in_flight_connections",
 		"gitlab_shell_sshd_session_duration_seconds",
 		"gitlab_shell_sshd_session_established_duration_seconds",
+		"gitlab_shell_sshd_write_stall_sessions_total",
 		"gitlab_shell_topology_request_duration_seconds",
 		"gitlab_sli:shell_sshd_connections:errors_total",
 		"gitlab_sli:shell_sshd_connections:total",
@@ -86,6 +87,53 @@ func TestNewFromDir(t *testing.T) {
 	require.Equal(t, 10*time.Second, time.Duration(cfg.Server.GracePeriod))
 	require.Equal(t, 1*time.Minute, time.Duration(cfg.Server.ClientAliveInterval))
 	require.Equal(t, 500*time.Millisecond, time.Duration(cfg.Server.ProxyHeaderTimeout))
+	require.Zero(t, cfg.Server.WriteProgressTimeout)
+}
+
+func TestWriteProgressTimeoutConfig(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		yamlData string
+		expected time.Duration
+	}{
+		{
+			desc:     "parses integer seconds",
+			yamlData: "sshd:\n  write_progress_timeout: 300\n",
+			expected: 5 * time.Minute,
+		},
+		{
+			desc:     "parses duration string",
+			yamlData: "sshd:\n  write_progress_timeout: 2m30s\n",
+			expected: 150 * time.Second,
+		},
+		{
+			desc:     "disables when set to 0",
+			yamlData: "sshd:\n  write_progress_timeout: 0\n",
+			expected: 0,
+		},
+		{
+			desc:     "disables when set to 0s",
+			yamlData: "sshd:\n  write_progress_timeout: 0s\n",
+			expected: 0,
+		},
+		{
+			desc:     "disables when set to negative duration",
+			yamlData: "sshd:\n  write_progress_timeout: -1s\n",
+			expected: -1 * time.Second,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			require.NoError(t, os.WriteFile(tmpDir+"/.gitlab_shell_secret", []byte("test-secret"), 0o600))
+			require.NoError(t, os.WriteFile(tmpDir+"/config.yml", []byte(tc.yamlData), 0o600))
+
+			cfg, err := NewFromDir(tmpDir)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, time.Duration(cfg.Server.WriteProgressTimeout))
+		})
+	}
 }
 
 func TestYAMLDuration(t *testing.T) {

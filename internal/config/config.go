@@ -49,6 +49,7 @@ type ServerConfig struct {
 	GracePeriod             YamlDuration `yaml:"grace_period"`
 	ProxyHeaderTimeout      YamlDuration `yaml:"proxy_header_timeout"`
 	LoginGraceTime          YamlDuration `yaml:"login_grace_time"`
+	WriteProgressTimeout    YamlDuration `yaml:"write_progress_timeout"`
 	ReadinessProbe          string       `yaml:"readiness_probe"`
 	LivenessProbe           string       `yaml:"liveness_probe"`
 	HostKeyFiles            []string     `yaml:"host_key_files,omitempty"`
@@ -134,6 +135,7 @@ var (
 		ClientAliveInterval:     YamlDuration(15 * time.Second),
 		ProxyHeaderTimeout:      YamlDuration(500 * time.Millisecond),
 		LoginGraceTime:          YamlDuration(60 * time.Second),
+		WriteProgressTimeout:    0,
 		ReadinessProbe:          "/start",
 		LivenessProbe:           "/health",
 		HostKeyFiles: []string{

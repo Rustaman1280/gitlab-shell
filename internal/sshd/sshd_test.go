@@ -3,7 +3,9 @@ package sshd
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -22,14 +24,18 @@ import (
 	"time"
 
 	"github.com/pires/go-proxyproto"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/client/testserver"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/command/readwriter"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/config"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/gitlabnet/gitauditevent"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/metrics"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/sshenv"
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/testhelper"
 	"gitlab.com/gitlab-org/labkit/correlation"
 	"gitlab.com/gitlab-org/labkit/v2/fields"
@@ -915,6 +921,154 @@ func TestLoginGraceTime(t *testing.T) {
 	// The close won't happen until the context is canceled like in TestClosingHangedConnections
 	require.NoError(t, s.Shutdown())
 	verifyStatus(t, s, StatusClosed)
+}
+
+func TestWriteProgressTimeoutUnblocksStalledSSHChannel(t *testing.T) {
+	initialStalls := testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal)
+	initialSessionErrors := testutil.ToFloat64(metrics.SliSshdSessionsErrorsTotal)
+
+	hostKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	hostSigner, err := ssh.NewSignerFromKey(hostKey)
+	require.NoError(t, err)
+
+	srvCfg := &ssh.ServerConfig{
+		Config: ssh.Config{
+			KeyExchanges: []string{"ecdh-sha2-nistp384"},
+			Ciphers:      []string{"aes256-ctr"},
+			MACs:         []string{"hmac-sha2-256-etm@openssh.com"},
+		},
+		NoClientAuth: true,
+	}
+	srvCfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	cfg := &config.Config{
+		Server: config.ServerConfig{
+			ConcurrentSessionsLimit: 2,
+			ClientAliveInterval:     config.YamlDuration(10 * time.Millisecond),
+			WriteProgressTimeout:    config.YamlDuration(50 * time.Millisecond),
+		},
+	}
+
+	logBuf := &syncBuffer{}
+	connDone := make(chan struct{})
+	stalledSessionDone := make(chan struct{})
+	var writeErr atomic.Value
+	var cmdCtxCanceled atomic.Bool
+
+	go func() {
+		defer close(connDone)
+
+		nconn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = nconn.Close() }()
+
+		ctx := log.WithLogger(context.Background(), slog.New(slog.NewJSONHandler(logBuf, nil)))
+		conn := newConnection(cfg, nconn)
+		conn.handle(ctx, srvCfg, func(ctx context.Context, sconn *ssh.ServerConn, channel ssh.Channel, requests <-chan *ssh.Request) error {
+			sess := &session{
+				cfg:                      cfg,
+				channel:                  channel,
+				conn:                     sconn,
+				remoteAddr:               nconn.RemoteAddr().String(),
+				started:                  time.Now(),
+				writeStallConnCloseGrace: time.Second,
+				commandFactory: func(env sshenv.Env, rw *readwriter.ReadWriter) (command.Command, error) {
+					if env.OriginalCommand == "git-upload-pack group/healthy" {
+						return &stubCommand{
+							fn: func(cmdCtx context.Context) (context.Context, error) {
+								<-stalledSessionDone
+								_, wErr := rw.Out.Write([]byte("sibling-ok"))
+								return cmdCtx, wErr
+							},
+						}, nil
+					}
+
+					return &stubCommand{
+						fn: func(cmdCtx context.Context) (context.Context, error) {
+							defer close(stalledSessionDone)
+
+							// Exceed the 2 MiB x/crypto/ssh channel window so Write genuinely
+							// blocks inside (*window).reserve while keepalives still succeed.
+							chunk := bytes.Repeat([]byte("x"), maxWriteChunkSize)
+							for range 128 {
+								if _, wErr := rw.Out.Write(chunk); wErr != nil {
+									writeErr.Store(wErr)
+									cmdCtxCanceled.Store(cmdCtx.Err() != nil)
+									return cmdCtx, wErr
+								}
+							}
+							return cmdCtx, nil
+						},
+					}, nil
+				},
+			}
+
+			_, sessionErr := sess.handle(ctx, requests)
+			return sessionErr
+		})
+	}()
+
+	client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+		User:            user,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	// Open a stalled session channel that intentionally never reads stdout so the
+	// SSH channel window fills and stays closed while keepalives still succeed.
+	stalledCh, stalledReqs, err := client.OpenChannel(sessionChannelType, nil)
+	require.NoError(t, err)
+	go ssh.DiscardRequests(stalledReqs)
+
+	ok, err := stalledCh.SendRequest("exec", true, ssh.Marshal(execRequest{Command: "git-receive-pack group/repo"}))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Open a multiplexed sibling session on the same SSH connection and verify
+	// it completes cleanly after the stalled channel is closed.
+	healthyCh, healthyReqs, err := client.OpenChannel(sessionChannelType, nil)
+	require.NoError(t, err)
+	go ssh.DiscardRequests(healthyReqs)
+
+	ok, err = healthyCh.SendRequest("exec", true, ssh.Marshal(execRequest{Command: "git-upload-pack group/healthy"}))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	select {
+	case <-stalledSessionDone:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "stalled SSH session did not terminate within expected timeout")
+	}
+
+	healthyOut, err := io.ReadAll(healthyCh)
+	require.NoError(t, err)
+	require.Equal(t, "sibling-ok", string(healthyOut))
+
+	require.NoError(t, client.Close())
+
+	select {
+	case <-connDone:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "SSH connection handler did not exit after client close")
+	}
+
+	storedErr, _ := writeErr.Load().(error)
+	require.ErrorIs(t, storedErr, errWriteStall)
+	require.True(t, cmdCtxCanceled.Load())
+	require.InDelta(t, initialStalls+1, testutil.ToFloat64(metrics.SshdWriteStallSessionsTotal), 0.0001)
+	require.InDelta(t, initialSessionErrors, testutil.ToFloat64(metrics.SliSshdSessionsErrorsTotal), 0.0001)
+
+	entry := findJSONLogByMessage(t, logBuf.Bytes(), "session: onWriteStall: write progress timeout exceeded, terminating session")
+	require.Equal(t, writeStallErrorType, entry[fields.ErrorType])
+	require.Equal(t, "*sshd.stubCommand", entry["command"])
 }
 
 func TestExtractMetaDataFromContext(t *testing.T) {
