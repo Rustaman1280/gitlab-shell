@@ -14,15 +14,15 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/hashicorp/go-retryablehttp"
+	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/clients/apierror"
 )
 
 const (
-	internalAPIPath         = "/api/v4/internal"
-	defaultUserAgent        = "GitLab-Shell"
-	jwtTTL                  = time.Minute
-	jwtIssuer               = "gitlab-shell"
-	internalAPIUnreachable  = "Internal API unreachable"
-	tooManyRequestsFallback = "This endpoint has been requested too many times. Try again later."
+	internalAPIPath        = "/api/v4/internal"
+	defaultUserAgent       = "GitLab-Shell"
+	jwtTTL                 = time.Minute
+	jwtIssuer              = "gitlab-shell"
+	internalAPIUnreachable = "Internal API unreachable"
 )
 
 // ShellAPIRequestHeader carries the JWT used to authenticate GitLab Shell requests.
@@ -162,88 +162,24 @@ func newRequest(ctx context.Context, method, host, path string, data interface{}
 // and the internal/clients/gitlab clients so that the message stays identical.
 func NewRedirectError(resp *http.Response) *APIError {
 	return NewSystemAPIError(
-		fmt.Sprintf("Internal API returned redirect (%d) to %q", resp.StatusCode, resp.Header.Get("Location")),
+		apierror.RedirectMessage(resp),
 		resp.StatusCode,
 	)
 }
 
+// parseError inspects an HTTP response from the internal API and returns an
+// *APIError when the status indicates a failure or a disallowed redirect, or
+// nil for 2xx and non-redirect 3xx responses (such as 300 Multiple Choices).
+// It closes resp.Body when returning an error.
 func parseError(resp *http.Response) error {
-	// Redirects are never followed for internal API requests (see
-	// NewHTTPClientWithOpts). If one of the redirect status codes that Go's
-	// client would otherwise follow comes back, the request was misrouted to a
-	// host that wants to redirect us; surface it instead of treating it as
-	// success and silently parsing the redirect body. Note 300 Multiple Choices
-	// is NOT a redirect here: the internal API uses it for custom actions (e.g.
-	// Geo) and its body must be parsed normally.
-	if IsFollowedRedirect(resp.StatusCode) {
-		defer func() { _ = resp.Body.Close() }()
-		return NewRedirectError(resp)
-	}
-
-	if resp.StatusCode >= 200 && resp.StatusCode <= 399 {
-		return nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if parsed := apierror.ParseError(resp); parsed != nil {
 		return &APIError{
-			Msg:        tooManyRequestsMessage(resp.Body),
-			StatusCode: resp.StatusCode,
-			System:     IsSystemErrorStatus(resp.StatusCode),
+			Msg:        parsed.Msg,
+			StatusCode: parsed.StatusCode,
+			System:     parsed.System,
 		}
 	}
-
-	parsedResponse := &ErrorResponse{}
-
-	if err := json.NewDecoder(resp.Body).Decode(parsedResponse); err != nil || parsedResponse.Message == "" {
-		// No structured message to interpret: the body is not JSON, or it is JSON
-		// without a "message" (for example {"error":"..."} or null), which would
-		// otherwise surface as an empty error. Classify by status code so this agrees
-		// with the transport-layer logging (IsSystemErrorStatus): only followed
-		// redirects, 400, and 5xx are treated as system failures. A non-system 4xx
-		// with an empty or unparseable body (e.g. a 404 for an unknown SSH key) is
-		// still an expected client/policy response and must not count toward the
-		// error SLIs.
-		return &APIError{
-			Msg:        fmt.Sprintf("Internal API error (%v)", resp.StatusCode),
-			StatusCode: resp.StatusCode,
-			System:     IsSystemErrorStatus(resp.StatusCode),
-		}
-	}
-	// A decoded {"message":…} body is a structured response from the API.
-	// Classify via IsSystemErrorStatus so logging and SLI classification agree:
-	// followed redirects, 400, and 5xx are system failures; other 4xx (e.g. 403
-	// access denied, 404 key not found) are expected policy responses.
-	return &APIError{
-		Msg:        parsedResponse.Message,
-		StatusCode: resp.StatusCode,
-		System:     IsSystemErrorStatus(resp.StatusCode),
-	}
-}
-
-// Rails rate limited responses return {"message":{"error":"..."}}, which doesn't decode
-// into ErrorResponse. The text can vary by rate limit, so pass the text unchanged to the client.
-func tooManyRequestsMessage(body io.Reader) string {
-	var parsed struct {
-		Message json.RawMessage `json:"message"`
-	}
-	if err := json.NewDecoder(body).Decode(&parsed); err != nil {
-		return tooManyRequestsFallback
-	}
-
-	var message string
-	if err := json.Unmarshal(parsed.Message, &message); err == nil && message != "" {
-		return message
-	}
-
-	var nested struct {
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(parsed.Message, &nested); err == nil && nested.Error != "" {
-		return nested.Error
-	}
-
-	return tooManyRequestsFallback
+	return nil
 }
 
 func checkResponse(response *http.Response, respErr error) (*http.Response, error) {

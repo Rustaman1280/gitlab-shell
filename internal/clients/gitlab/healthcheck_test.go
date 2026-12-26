@@ -50,6 +50,53 @@ func TestHealthcheckClient_Check_NonOKStatus(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.NotNil(t, apiErr)
 	require.Equal(t, "Internal API error (502)", apiErr.Msg)
+	require.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+	require.True(t, apiErr.System)
+}
+
+func TestHealthcheckClient_Check_StatusClassification(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantMsg    string
+		wantSystem bool
+	}{
+		{
+			name:       "400 bad request is a system error",
+			status:     http.StatusBadRequest,
+			body:       `{"message":"bad request"}`,
+			wantMsg:    "bad request",
+			wantSystem: true,
+		},
+		{
+			name:       "403 forbidden is a policy error",
+			status:     http.StatusForbidden,
+			body:       `{"message":"forbidden"}`,
+			wantMsg:    "forbidden",
+			wantSystem: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := gitlab.NewHealthcheckClient(newTestClient(t, srv)).Check(context.Background())
+
+			var apiErr *client.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.NotNil(t, apiErr)
+			require.Equal(t, tc.wantMsg, apiErr.Msg)
+			require.Equal(t, tc.status, apiErr.StatusCode)
+			require.Equal(t, tc.wantSystem, apiErr.System)
+		})
+	}
 }
 
 func TestHealthcheckClient_Check_InvalidJSON(t *testing.T) {

@@ -511,6 +511,8 @@ func TestParseJSON_4xxWithMessageReturnsAPIError(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.NotNil(t, apiErr)
 	require.Equal(t, "Not allowed!", apiErr.Msg)
+	require.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+	require.False(t, apiErr.System)
 }
 
 func TestParseJSON_5xxWithoutMessageReturnsAPIError(t *testing.T) {
@@ -524,6 +526,125 @@ func TestParseJSON_5xxWithoutMessageReturnsAPIError(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr)
 	require.NotNil(t, apiErr)
 	require.Equal(t, "Internal API error (500)", apiErr.Msg)
+	require.Equal(t, http.StatusInternalServerError, apiErr.StatusCode)
+	require.True(t, apiErr.System)
+}
+
+func TestParseJSON_ErrorClassification(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantMsg    string
+		wantSystem bool
+	}{
+		{
+			name:       "400 bad request is a system error",
+			status:     http.StatusBadRequest,
+			body:       `{"message":"bad request"}`,
+			wantMsg:    "bad request",
+			wantSystem: true,
+		},
+		{
+			name:       "403 forbidden is a policy error",
+			status:     http.StatusForbidden,
+			body:       `{"message":"denied"}`,
+			wantMsg:    "denied",
+			wantSystem: false,
+		},
+		{
+			name:       "404 without message is a policy error",
+			status:     http.StatusNotFound,
+			body:       `{"error":"not found"}`,
+			wantMsg:    "Internal API error (404)",
+			wantSystem: false,
+		},
+		{
+			name:       "502 bad gateway is a system error",
+			status:     http.StatusBadGateway,
+			body:       "<html>bad gateway</html>",
+			wantMsg:    "Internal API error (502)",
+			wantSystem: true,
+		},
+		{
+			// Client.do turns redirects into errors before ParseJSON runs; this
+			// case covers ParseJSON on its own.
+			name:       "302 redirect is a system error",
+			status:     http.StatusFound,
+			body:       "",
+			wantMsg:    `Internal API returned redirect (302) to ""`,
+			wantSystem: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+
+			err := gitlab.ParseJSON(resp, &struct{}{})
+
+			var apiErr *client.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.NotNil(t, apiErr)
+			require.Equal(t, tc.wantMsg, apiErr.Msg)
+			require.Equal(t, tc.status, apiErr.StatusCode)
+			require.Equal(t, tc.wantSystem, apiErr.System)
+		})
+	}
+}
+
+func TestParseJSON_TooManyRequests(t *testing.T) {
+	const fallback = "This endpoint has been requested too many times. Try again later."
+
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{
+			name:    "nested message.error",
+			body:    `{"message":{"error":"Retry later"}}`,
+			wantMsg: "Retry later",
+		},
+		{
+			name:    "string message",
+			body:    `{"message":"Too many requests"}`,
+			wantMsg: "Too many requests",
+		},
+		{
+			name:    "empty body falls back to default message",
+			body:    "",
+			wantMsg: fallback,
+		},
+		{
+			name:    "empty message.error falls back to default message",
+			body:    `{"message":{"error":""}}`,
+			wantMsg: fallback,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}
+
+			err := gitlab.ParseJSON(resp, &struct{}{})
+
+			var apiErr *client.APIError
+			require.ErrorAs(t, err, &apiErr)
+			require.NotNil(t, apiErr)
+			require.Equal(t, tc.wantMsg, apiErr.Msg)
+			require.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+			require.False(t, apiErr.System)
+		})
+	}
 }
 
 // newRedirectTarget returns a server that records every request it receives.

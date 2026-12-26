@@ -472,7 +472,25 @@ func TestParseErrorClassification(t *testing.T) {
 	}
 }
 
+func TestParseErrorSuccessStatuses(t *testing.T) {
+	for _, status := range []int{
+		http.StatusOK,
+		http.StatusNoContent,
+		http.StatusMultipleChoices,
+	} {
+		resp := &http.Response{
+			StatusCode: status,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+
+		require.NoError(t, parseError(resp))
+	}
+}
+
 func TestParseErrorMessage(t *testing.T) {
+	const tooManyRequestsFallback = "This endpoint has been requested too many times. Try again later."
+
 	for _, tc := range []struct {
 		desc    string
 		status  int
