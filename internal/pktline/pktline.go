@@ -7,6 +7,7 @@ package pktline
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -17,6 +18,12 @@ const (
 	maxPktSize = 0xffff
 	pktDelim   = "0001"
 )
+
+// errBadLineLength reports a length prefix of 3. Only 0000 (flush), 0001
+// (delimiter) and 0002 (response end) are magic packets; Git rejects 0003
+// with "protocol error: bad line length 3", and both parsers here must
+// agree with Git on which frames are valid.
+var errBadLineLength = errors.New("bad line length")
 
 // Matches a ref deletion for SHA-1 (40 chars) or SHA-256 (64 chars) object IDs; the old and new IDs must have the same width.
 var branchRemovalPktRegexp = regexp.MustCompile(`\A[a-f0-9]{4}(?:[a-f0-9]{40} 0{40}|[a-f0-9]{64} 0{64}) `)
@@ -95,6 +102,10 @@ func ReadPacket(reader io.Reader) ([]byte, error) {
 	}
 
 	if packetLength < 4 {
+		if packetLength == 3 {
+			return nil, fmt.Errorf("%w: %d", errBadLineLength, packetLength)
+		}
+		// Magic packet: 0000, 0001 or 0002.
 		return lengthPrefix, nil
 	}
 
@@ -136,7 +147,10 @@ func pktLineSplitter(data []byte, atEOF bool) (advance int, token []byte, err er
 	pktLength := int(pktLength64)
 
 	if pktLength < 4 {
-		// Special case: magic empty packet 0000, 0001, 0002 or 0003.
+		if pktLength == 3 {
+			return 0, nil, fmt.Errorf("pktLineSplitter: %w: %d", errBadLineLength, pktLength)
+		}
+		// Special case: magic empty packet 0000, 0001 or 0002.
 		return 4, data[:4], nil
 	}
 
