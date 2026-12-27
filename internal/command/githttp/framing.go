@@ -33,8 +33,15 @@ func (b bodyFraming) wrap(fill func(io.Reader, bodyWriter)) func(io.Reader, body
 		return fill
 	}
 	return func(in io.Reader, w bodyWriter) {
-		fill(in, newFramedBodyWriter(w, bodyKeepaliveInterval))
+		fill(in, b.writer(w))
 	}
+}
+
+func (b bodyFraming) writer(w bodyWriter) bodyWriter {
+	if !b {
+		return w
+	}
+	return newFramedBodyWriter(w, bodyKeepaliveInterval)
 }
 
 func (b bodyFraming) flush() []byte {

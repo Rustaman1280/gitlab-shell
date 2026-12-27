@@ -97,7 +97,8 @@ func TestCellsCommandsExecute(t *testing.T) {
 				assert.NotEmpty(t, captured.headers.Get(clientpkg.ShellAPIRequestHeader))
 				assert.Equal(t, testGitProtocolVersion, captured.headers.Get(gitProtocolHeader))
 				assertCellsRequestBody(t, *captured, version, tc.expectedBody)
-				assertBodyFramingLog(t, logs.Bytes(), version, "upload-pack")
+				entry := assertBodyFramingLog(t, logs.Bytes(), version, "upload-pack")
+				assert.False(t, entry["idle_split"].(bool))
 			})
 		}
 	})
@@ -238,7 +239,7 @@ func assertCellsRequestBody(t *testing.T, request capturedRequest, version, want
 	assert.Equal(t, want, string(body))
 }
 
-func assertBodyFramingLog(t *testing.T, logs []byte, version, operation string) {
+func assertBodyFramingLog(t *testing.T, logs []byte, version, operation string) map[string]any {
 	t.Helper()
 	want := "none"
 	if version == bodyFramingV1 {
@@ -254,6 +255,8 @@ func assertBodyFramingLog(t *testing.T, logs []byte, version, operation string) 
 	}
 	require.Len(t, entries, 1, string(logs))
 	assert.Equal(t, want, entries[0]["body_framing"])
+
+	return entries[0]
 }
 
 func TestCellsPushReturnsContextErrorWhenCancelled(t *testing.T) {
@@ -499,6 +502,19 @@ func TestBuildCellsGitClient(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, wantHeaders, gitClient.Headers)
 				require.Equal(t, bodyFraming(version == bodyFramingV1), gitClient.framing)
+			})
+		}
+	})
+
+	t.Run("enables idle split only for v1", func(t *testing.T) {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run("version="+version, func(t *testing.T) {
+				response := cellsTestResponse("http://cell1.example.com")
+				response.SSHOverHTTPIdleSplit = version
+
+				gitClient, err := buildCellsGitClient(cfg, response, &commandargs.Shell{})
+				require.NoError(t, err)
+				require.Equal(t, version == idleSplitV1, gitClient.idleSplit)
 			})
 		}
 	})
