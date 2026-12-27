@@ -3,6 +3,7 @@ package gitaly
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -14,8 +15,8 @@ import (
 	gitalyclient "gitlab.com/gitlab-org/gitaly/v19/client"
 	"gitlab.com/gitlab-org/labkit/correlation"
 	grpccorrelation "gitlab.com/gitlab-org/labkit/correlation/grpc"
-	"gitlab.com/gitlab-org/labkit/log"
 	grpctracing "gitlab.com/gitlab-org/labkit/tracing/grpc"
+	"gitlab.com/gitlab-org/labkit/v2/log"
 
 	"gitlab.com/gitlab-org/gitlab-shell/v14/internal/metrics"
 )
@@ -44,12 +45,13 @@ type connectionsCache struct {
 type Client struct {
 	SidechannelRegistry *gitalyclient.SidechannelRegistry
 
-	cache connectionsCache
+	cache             connectionsCache
+	clientCertificate *tls.Certificate
 }
 
 // InitSidechannelRegistry initializes the sidechannel registry for gRPC connections.
 func (c *Client) InitSidechannelRegistry(ctx context.Context) {
-	c.SidechannelRegistry = gitalyclient.NewSidechannelRegistry(log.ContextLogger(ctx))
+	c.SidechannelRegistry = gitalyclient.NewSidechannelRegistryWithSlog(log.FromContext(ctx))
 }
 
 // GetConnection returns a gRPC connection for the given command, using a cached connection if available.
@@ -148,5 +150,5 @@ func (c *Client) newConnection(ctx context.Context, cmd Command) (conn *grpc.Cli
 		connOpts = append(connOpts, gitalyclient.WithRetryPolicy(cmd.RetryPolicy))
 	}
 
-	return gitalyclient.DialSidechannel(ctx, cmd.Address, c.SidechannelRegistry, connOpts...)
+	return c.dialSidechannel(ctx, cmd.Address, connOpts)
 }

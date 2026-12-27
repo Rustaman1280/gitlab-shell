@@ -140,6 +140,16 @@ pat:
   # Configure which PAT scopes are allowable to generate using an SSH key
   # allowed_scopes: [read_repository]
 
+# Client certificate presented to Gitaly (mutual TLS). Set both keys or neither.
+# Servers are verified against the system roots; ca_file and server_name are not supported.
+# gitlab-sshd reads the pair once at startup, so restart it after rotating the files.
+# gitlab-shell runs once per SSH connection and reads them each time. Expiry is not
+# checked here; Gitaly refuses an expired certificate.
+#
+# gitaly:
+#   cert_file: /etc/gitlab-shell/gitaly-client.crt
+#   key_file: /etc/gitlab-shell/gitaly-client.key
+
 # Topology Service configuration for GitLab Cells routing.
 # This enables routing SSH requests to the appropriate cell in a multi-cell deployment.
 # See: https://handbook.gitlab.com/handbook/engineering/architecture/design-documents/cells/topology_service/
