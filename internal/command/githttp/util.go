@@ -184,7 +184,12 @@ func readUploadPackRequest(in io.Reader, w bodyWriter) {
 		}
 	}
 
-	err := w.Close()
+	// A stream that ends at a packet boundary is a complete request: the client
+	// either sent `done` or ended its input. A stream the scanner could not
+	// parse is not, and closing the body as if it were complete would hand the
+	// primary a truncated negotiation that looks finished, so pass the parse
+	// error on and let the request fail where the client can see it.
+	err := w.CloseWithError(scanner.Err())
 	if err != nil {
 		slog.Error("failed to close writer", log.ErrorMessage(err.Error()))
 	}
